@@ -8,7 +8,7 @@ import toast from "react-hot-toast";
 import usePageMeta from "../hooks/usePageMeta";
 import { hasUserSessionCookie } from "../utils/authSessionCookie";
 import { PaperWaves, PeekingCoin } from "../components/auth/LoginScenery";
-import PracticeTrade from "../components/auth/PracticeTrade";
+import PlaneScene from "../components/auth/PlaneScene";
 import "../styles/login.css";
 
 const MOTION_OK = "(prefers-reduced-motion: no-preference)";
@@ -333,7 +333,7 @@ export default function LoginPage() {
           </p>
         </div>
 
-        <PracticeTrade />
+        <PlaneScene />
       </section>
 
       <main className="pt-side">

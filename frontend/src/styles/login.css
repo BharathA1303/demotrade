@@ -36,7 +36,7 @@
 .pt-top { display: flex; align-items: center; justify-content: space-between; padding-right: var(--gutter); }
 .pt-brand img { display: block; width: clamp(180px, 15vw, 260px); height: auto; }
 
-.pt-copy { position: relative; margin-top: clamp(.5rem, 4vh, 4rem); }
+.pt-copy { position: relative; z-index: 1; pointer-events: none; margin-top: clamp(.5rem, 4vh, 4rem); }
 .pt-headline {
   position: relative;
   width: fit-content;
@@ -52,45 +52,20 @@
 .pt-squiggle path { fill: none; stroke: #ffd23f; stroke-width: 10; stroke-linecap: round; stroke-dasharray: 1; }
 .pt-sub { max-width: 24em; text-wrap: balance; margin-top: clamp(1.5rem, 4.4vh, 2.75rem); font-size: clamp(1rem, 1.2vw, 1.375rem); font-weight: 600; line-height: 1.5; }
 
-/* ── Playable sample trade ── */
-.pt-trade {
+/* ── Paper plane scene ── */
+.pt-scene {
   position: absolute;
-  right: clamp(1.5rem, 3.2vw, 4.5rem);
-  top: 53%;
-  translate: 0 -50%;
-  width: min(40%, 500px);
-  overflow: hidden;
-  border-radius: 28px;
-  background: var(--blue);
-  color: #fff;
-  box-shadow: 0 10px 0 rgb(7 31 77 / .12);
+  right: clamp(1.5rem, 4vw, 5rem);
+  bottom: 7vh;
+  width: min(52%, 72vh);
+  overflow: visible;
+  pointer-events: none;
 }
-.pt-t-head { display: flex; justify-content: space-between; align-items: flex-end; gap: .5rem; padding: 1.375rem 1.5rem 0; }
-.pt-t-label { font-size: .9375rem; font-weight: 600; color: #dbeaff; }
-.pt-t-balance { margin-top: .125rem; font: 800 clamp(1.75rem, 2.5vw, 2.5rem)/1.05 var(--display); letter-spacing: -.03em; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.pt-t-pnl { padding: .35rem .6rem; border-radius: 10px; background: #7debd6; color: var(--ink); font-size: .9375rem; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; opacity: 0; scale: .7; transition: opacity .2s, scale .35s cubic-bezier(.34, 1.56, .64, 1), background-color .2s; }
-.pt-t-pnl.on { opacity: 1; scale: 1; }
-.pt-t-pnl[data-down='true'] { background: #ffc2b8; }
-.pt-t-chart { display: block; width: 100%; height: auto; margin: .25rem 0; }
-.pt-t-line { fill: none; stroke: #7debd6; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
-.pt-t-entry { opacity: 0; transition: opacity .25s; }
-.pt-t-entry.on { opacity: 1; }
-.pt-t-entry path { stroke: #ffd23f; stroke-width: 2; stroke-dasharray: 6 6; }
-.pt-t-entry rect { fill: #ffd23f; }
-.pt-t-entry text { fill: var(--ink); font: 800 13px var(--body); }
-.pt-t-foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0 1.5rem 1.375rem; }
-.pt-t-foot p { min-height: 2.8em; display: flex; align-items: center; font-size: .9375rem; font-weight: 600; line-height: 1.4; text-wrap: balance; }
-.pt-t-foot button {
-  flex: none; min-width: 92px; height: 48px;
-  border-radius: 14px;
-  background: #ffd23f; color: var(--ink);
-  font: 800 1.0625rem/1 var(--body);
-  box-shadow: 0 4px 0 #c99700;
-  transition: background-color .2s, transform .12s, box-shadow .12s;
-}
-.pt-t-foot button:hover { background: #ffdc66; }
-.pt-t-foot button:active { transform: translateY(4px); box-shadow: 0 0 0 #c99700; }
-.pt-trade :focus-visible { outline-color: #fff; }
+.pt-ribbon { fill: none; stroke: #35d6e8; stroke-width: 9; stroke-linecap: round; stroke-dasharray: 1; stroke-dashoffset: var(--trail, 0); }
+.pt-ribbon-under { stroke: #a5e3f7; stroke-width: 22; }
+.pt-plane { pointer-events: auto; cursor: pointer; }
+.pt-sway { transform-origin: 0 0; animation: pt-sway 2.8s ease-in-out 3s infinite alternate; }
+@keyframes pt-sway { to { transform: rotate(5deg); } }
 
 /* ── Card ── */
 .pt-side { position: relative; z-index: 2; display: grid; place-items: center stretch; min-width: 0; padding: .75rem 0; }
@@ -204,7 +179,7 @@
   .pt-hero { padding: max(.75rem, env(safe-area-inset-top)) var(--gutter) 0; }
   .pt-top { padding: 0; }
   .pt-brand img { width: 160px; }
-  .pt-trade, .pt-sub { display: none; }
+  .pt-scene, .pt-sub { display: none; }
   .pt-copy { margin: clamp(.75rem, 3vh, 2rem) auto 0; }
   /* two lines on phones: "Trade like it's real." / "Lose like it's not." */
   .pt-headline { font-size: min(10.4vw, 4.25rem); line-height: 1; letter-spacing: -.04em; }
@@ -216,18 +191,14 @@
   .pt-card h2 { font-size: 1.625rem; }
   .pt-coin { right: 24px; }
 }
-/* Narrow laptops: two-line headline with the sample trade underneath. */
+/* Narrow laptops: two-line headline with the plane underneath. */
 @media (min-width: 1024px) and (max-width: 1239px) {
   .pt-headline { font-size: 4.5vw; line-height: 1; }
   .pt-line { display: inline-block; vertical-align: top; padding-right: 0; }
   .pt-squiggle { display: none; }
   .pt-sub { max-width: none; margin-top: 1rem; }
-  .pt-trade { position: relative; right: auto; top: auto; translate: none; width: min(100% - var(--gutter), 400px); margin-top: 1.75rem; }
+  .pt-scene { right: 4vw; bottom: 9vh; width: min(66%, 54vh); }
 }
-@media (min-width: 1024px) and (max-width: 1239px) and (max-height: 690px) {
-  .pt-trade { display: none; }
-}
-
 /* Short screens: tighten the form so it always fits without scrolling. */
 @media (max-height: 760px) and (max-width: 1023px), (max-height: 650px) {
   .pt-side { padding: .375rem 0 .625rem; }
@@ -256,6 +227,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pt-waves svg { animation: none; }
+  .pt-waves svg, .pt-sway { animation: none; }
   .pt-shell *, .pt-shell *::before { transition: none !important; }
 }

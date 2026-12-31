@@ -2,12 +2,13 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { gsap } from "gsap";
-import { Eye, EyeOff, Loader2, Send } from "lucide-react";
+import { Eye, EyeOff, Loader2, Send, ShieldCheck } from "lucide-react";
 import { useAuthStore } from "../stores/useAuthStore";
 import toast from "react-hot-toast";
 import usePageMeta from "../hooks/usePageMeta";
 import { hasUserSessionCookie } from "../utils/authSessionCookie";
-import { PaperWaves, PeekingCoin, StickerToys } from "../components/auth/LoginToys";
+import { PaperWaves, PeekingCoin } from "../components/auth/LoginScenery";
+import PracticeTrade from "../components/auth/PracticeTrade";
 import "../styles/login.css";
 
 const MOTION_OK = "(prefers-reduced-motion: no-preference)";
@@ -315,7 +316,6 @@ export default function LoginPage() {
           <a href="/" className="pt-brand">
             <img src="/papertrade-logo.webp" alt="PaperTrade" width="914" height="213" />
           </a>
-          <a href="/admin" className="pt-admin">Admin panel</a>
         </header>
 
         <div className="pt-copy">
@@ -333,14 +333,19 @@ export default function LoginPage() {
           </p>
         </div>
 
-        <StickerToys />
+        <PracticeTrade />
       </section>
 
       <main className="pt-side">
         <div className="pt-card-wrap" onFocus={(e) => setShy(isPassword(e.target))} onBlur={() => setShy(false)}>
           <PeekingCoin shy={shy} />
           <div className="pt-card" ref={cardRef}>
-            <h2>{isLogin ? "Welcome back" : "Create your account"}</h2>
+            <div className="pt-card-head">
+              <h2>{isLogin ? "Welcome back" : "Create your account"}</h2>
+              <a href="/admin" className="pt-admin" aria-label="Admin panel" title="Go to the admin panel">
+                <ShieldCheck size={16} aria-hidden="true" /> Admin
+              </a>
+            </div>
 
             <div className="pt-tabs" data-tab={tab}>
               <button type="button" aria-pressed={isLogin} onClick={() => switchTab("login")}>Log in</button>

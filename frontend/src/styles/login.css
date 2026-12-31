@@ -35,8 +35,6 @@
 .pt-hero { position: relative; display: flex; flex-direction: column; min-width: 0; padding: clamp(1rem, 3.4vh, 2.25rem) 0 0 var(--gutter); }
 .pt-top { display: flex; align-items: center; justify-content: space-between; padding-right: var(--gutter); }
 .pt-brand img { display: block; width: clamp(180px, 15vw, 260px); height: auto; }
-.pt-admin { padding: .5rem 0; font-size: .9375rem; font-weight: 700; }
-.pt-admin:hover { color: var(--blue); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
 
 .pt-copy { position: relative; margin-top: clamp(.5rem, 4vh, 4rem); }
 .pt-headline {
@@ -54,29 +52,45 @@
 .pt-squiggle path { fill: none; stroke: #ffd23f; stroke-width: 10; stroke-linecap: round; stroke-dasharray: 1; }
 .pt-sub { max-width: 24em; text-wrap: balance; margin-top: clamp(1.5rem, 4.4vh, 2.75rem); font-size: clamp(1rem, 1.2vw, 1.375rem); font-weight: 600; line-height: 1.5; }
 
-/* ── Sticker toys ── */
-.pt-toys { position: absolute; right: 2.5vw; top: 14vh; bottom: 12vh; width: min(41%, 60vh); }
-.pt-toy { position: absolute; cursor: grab; touch-action: pan-y; }
-.pt-toy:active { cursor: grabbing; }
-.pt-toy svg { display: block; width: 100%; overflow: visible; }
-.pt-toy-notes { width: 100%; top: 30%; left: 0; filter: drop-shadow(0 6px 0 rgb(7 31 77 / .14)); }
-.pt-toy-arrow { width: 25%; right: -2%; top: 21%; }
-.pt-toy-bubble { left: 16%; bottom: 3%; }
-.pt-toy-bubble > div {
-  padding: .7em 1.05em;
-  border: 5px solid #fff;
-  border-radius: 1.5em 1.5em 1.5em .3em;
-  background: #ff6a55;
-  color: var(--ink);
-  font-size: clamp(.875rem, 1.15vw, 1.25rem);
-  font-weight: 700;
-  white-space: nowrap;
-  rotate: 4deg;
+/* ── Playable sample trade ── */
+.pt-trade {
+  position: absolute;
+  right: clamp(1.5rem, 3.2vw, 4.5rem);
+  top: 53%;
+  translate: 0 -50%;
+  width: min(40%, 500px);
+  overflow: hidden;
+  border-radius: 28px;
+  background: var(--blue);
+  color: #fff;
+  box-shadow: 0 10px 0 rgb(7 31 77 / .12);
 }
-.pt-toy-bubble b { font-weight: 800; }
-.pt-plane { width: 34%; left: 6%; top: 4%; }
-.pt-note-amount { font: 800 38px var(--display); letter-spacing: -.03em; fill: #071f4d; }
-.pt-note-small { font: 700 14px var(--body); fill: #071f4d; }
+.pt-t-head { display: flex; justify-content: space-between; align-items: flex-end; gap: .5rem; padding: 1.375rem 1.5rem 0; }
+.pt-t-label { font-size: .9375rem; font-weight: 600; color: #dbeaff; }
+.pt-t-balance { margin-top: .125rem; font: 800 clamp(1.75rem, 2.5vw, 2.5rem)/1.05 var(--display); letter-spacing: -.03em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pt-t-pnl { padding: .35rem .6rem; border-radius: 10px; background: #7debd6; color: var(--ink); font-size: .9375rem; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; opacity: 0; scale: .7; transition: opacity .2s, scale .35s cubic-bezier(.34, 1.56, .64, 1), background-color .2s; }
+.pt-t-pnl.on { opacity: 1; scale: 1; }
+.pt-t-pnl[data-down='true'] { background: #ffc2b8; }
+.pt-t-chart { display: block; width: 100%; height: auto; margin: .25rem 0; }
+.pt-t-line { fill: none; stroke: #7debd6; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+.pt-t-entry { opacity: 0; transition: opacity .25s; }
+.pt-t-entry.on { opacity: 1; }
+.pt-t-entry path { stroke: #ffd23f; stroke-width: 2; stroke-dasharray: 6 6; }
+.pt-t-entry rect { fill: #ffd23f; }
+.pt-t-entry text { fill: var(--ink); font: 800 13px var(--body); }
+.pt-t-foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0 1.5rem 1.375rem; }
+.pt-t-foot p { min-height: 2.8em; display: flex; align-items: center; font-size: .9375rem; font-weight: 600; line-height: 1.4; text-wrap: balance; }
+.pt-t-foot button {
+  flex: none; min-width: 92px; height: 48px;
+  border-radius: 14px;
+  background: #ffd23f; color: var(--ink);
+  font: 800 1.0625rem/1 var(--body);
+  box-shadow: 0 4px 0 #c99700;
+  transition: background-color .2s, transform .12s, box-shadow .12s;
+}
+.pt-t-foot button:hover { background: #ffdc66; }
+.pt-t-foot button:active { transform: translateY(4px); box-shadow: 0 0 0 #c99700; }
+.pt-trade :focus-visible { outline-color: #fff; }
 
 /* ── Card ── */
 .pt-side { position: relative; z-index: 2; display: grid; place-items: center stretch; min-width: 0; padding: .75rem 0; }
@@ -84,6 +98,11 @@
 .pt-card-wrap { --peek: clamp(30px, calc(100vh - 575px), 74px); position: relative; padding-top: var(--peek); }
 .pt-card { position: relative; padding: 1.375rem 1.75rem 1.5rem; border-radius: 28px; background: #fff; box-shadow: 0 10px 0 rgb(7 31 77 / .1); }
 .pt-card h2 { font: 800 1.875rem/1.1 var(--display); letter-spacing: -.03em; color: var(--ink); }
+
+.pt-card-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.pt-admin { display: inline-flex; align-items: center; gap: .3rem; flex: none; height: 32px; padding: 0 .7rem 0 .55rem; border-radius: 10px; background: #e4f0fd; color: var(--ink); font-size: .8125rem; font-weight: 700; transition: background-color .2s, color .2s; }
+.pt-admin svg { color: var(--blue); transition: color .2s; }
+.pt-admin:hover, .pt-admin:hover svg { background: var(--blue); color: #fff; }
 
 .pt-coin { position: absolute; top: 0; right: 34px; width: calc(var(--peek) * 1.72); height: calc(var(--peek) + 2px); overflow: hidden; }
 .pt-coin-body { display: block; width: 100%; }
@@ -185,7 +204,7 @@
   .pt-hero { padding: max(.75rem, env(safe-area-inset-top)) var(--gutter) 0; }
   .pt-top { padding: 0; }
   .pt-brand img { width: 160px; }
-  .pt-toys, .pt-sub { display: none; }
+  .pt-trade, .pt-sub { display: none; }
   .pt-copy { margin: clamp(.75rem, 3vh, 2rem) auto 0; }
   /* two lines on phones: "Trade like it's real." / "Lose like it's not." */
   .pt-headline { font-size: min(10.4vw, 4.25rem); line-height: 1; letter-spacing: -.04em; }
@@ -197,13 +216,16 @@
   .pt-card h2 { font-size: 1.625rem; }
   .pt-coin { right: 24px; }
 }
-/* Narrow laptops: no room beside the headline, so the toys sit below it. */
+/* Narrow laptops: two-line headline with the sample trade underneath. */
 @media (min-width: 1024px) and (max-width: 1239px) {
-  .pt-headline { font-size: min(7.4vw, 13vh); }
-  .pt-toys { top: auto; bottom: 15vh; right: 4vw; width: 230px; height: 170px; }
-  .pt-toy-notes { top: 0; }
-  .pt-toy-bubble { left: -105%; bottom: 12%; }
-  .pt-toy-arrow, .pt-plane { display: none; }
+  .pt-headline { font-size: 4.5vw; line-height: 1; }
+  .pt-line { display: inline-block; vertical-align: top; padding-right: 0; }
+  .pt-squiggle { display: none; }
+  .pt-sub { max-width: none; margin-top: 1rem; }
+  .pt-trade { position: relative; right: auto; top: auto; translate: none; width: min(100% - var(--gutter), 400px); margin-top: 1.75rem; }
+}
+@media (min-width: 1024px) and (max-width: 1239px) and (max-height: 690px) {
+  .pt-trade { display: none; }
 }
 
 /* Short screens: tighten the form so it always fits without scrolling. */
@@ -227,6 +249,10 @@
   .pt-copy { margin-top: .5rem; }
   .pt-card-wrap { --peek: 38px; margin-top: 0; }
   .pt-shell[data-tab='register'] .pt-copy { display: none; }
+}
+
+@media (max-width: 379px) {
+  .pt-card h2 { font-size: 1.3125rem; white-space: nowrap; }
 }
 
 @media (prefers-reduced-motion: reduce) {

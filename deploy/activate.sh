@@ -17,6 +17,14 @@ printf 'IMAGE_TAG=%s\n' "$IMAGE_TAG" > .release
 
 sudo -n /usr/local/sbin/activate-brokerdemo-nginx
 for path in /health /api/health /; do
-  curl -fsS --retry 5 --retry-connrefused --max-time 15 -H 'Host: 4.240.115.71' "http://127.0.0.1$path" -o /dev/null
+  # A reload can return while old workers still serve the default site.
+  for attempt in {1..10}; do
+    status=$(curl -sS --max-time 5 -H 'Host: 4.240.115.71' \
+      -o /dev/null -w '%{http_code}' "http://127.0.0.1$path") || status=000
+    echo "GET $path -> $status (attempt $attempt)"
+    if [[ $status == 200 ]]; then break; fi
+    if [[ $attempt == 10 ]]; then exit 1; fi
+    sleep 2
+  done
 done
 "${compose[@]}" ps

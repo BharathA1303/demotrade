@@ -75,20 +75,7 @@ const BP_STYLES = `
     flex-shrink: 0; position: relative; z-index: 2;
     margin-bottom: 2.75rem;
   }
-  .bp-logo-icon { height: 52px; width: 52px; object-fit: contain; }
-  .bp-logo-name {
-    color: #FFFFFF;
-    font-size: 1.75rem; font-weight: 700;
-    font-family: var(--f-display); letter-spacing: -.02em; line-height: 1;
-  }
-  .bp-logo-badge {
-    font-size: .7rem; font-weight: 700;
-    background: rgba(0,182,122,0.1);
-    color: #00B67A;
-    border: 1px solid rgba(0,182,122,0.3);
-    padding: .2rem .65rem;
-    border-radius: 999px; letter-spacing: .05em;
-  }
+  .bp-logo-img { height: 60px; width: auto; object-fit: contain; }
 
   /* Hero */
   .bp-hero {
@@ -531,8 +518,7 @@ export default function BrokerSelectPage() {
 
         {/* Logo */}
         <div className="bp-logo">
-          <img src="/mark-light.svg" alt="PaperTrade" className="bp-logo-icon" />
-          <span className="bp-logo-name">PaperTrade</span>
+          <img src="/papertrade-logo-on-dark.webp" alt="PaperTrade" className="bp-logo-img" />
         </div>
 
         {/* Hero copy */}

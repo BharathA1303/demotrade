@@ -388,7 +388,7 @@ export default function RegisterPage() {
         <div className="lg:hidden absolute top-7 left-1/2 -translate-x-1/2">
           <a href="https://www.alphasync.app/">
             <img
-              src="/logo.svg"
+              src="/papertrade-logo.webp"
               alt="PaperTrade"
               className="h-12 object-contain"
               style={{ filter: 'none' }}

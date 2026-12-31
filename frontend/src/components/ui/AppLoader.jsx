@@ -10,7 +10,7 @@ export default function AppLoader({ className = '' }) {
             <div className="app-loader-mark" aria-hidden="true">
                 <span className="app-loader-ring" />
                 <span className="app-loader-logo-shell">
-                    <img src="/logo.svg" alt="" className="app-loader-logo logo-light-adapt" />
+                    <img src="/papertrade-mark.webp" alt="" className="app-loader-logo" />
                 </span>
             </div>
         </div>

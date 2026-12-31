@@ -312,8 +312,7 @@ export default function LoginPage() {
       <section className="pt-hero">
         <header className="pt-top">
           <a href="/" className="pt-brand">
-            <img src="/mark-light.svg" alt="" width="40" height="40" />
-            PaperTrade
+            <img src="/papertrade-logo-on-dark.webp" alt="PaperTrade" width="914" height="213" />
           </a>
           <a href="/admin" className="pt-admin">Admin panel</a>
         </header>
@@ -322,7 +321,7 @@ export default function LoginPage() {
           <div className="pt-title">
             <h1 className="pt-headline">
               <span className="pt-line"><span>Big trades.</span></span>{" "}
-              <span className="pt-line pt-pink"><span>Paper money.</span></span>
+              <span className="pt-line pt-accent"><span>Paper money.</span></span>
             </h1>
             <span className="pt-stamp" aria-hidden="true">Not legal tender</span>
           </div>

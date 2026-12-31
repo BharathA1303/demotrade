@@ -89,8 +89,8 @@ export default function PaperScene() {
             <g className="pt-plane" transform="translate(850 24)">
                 <g className="pt-plane-body">
                     <path fill="#fff" d="M34 0L-30-24L-16 0Z" />
-                    <path fill="#C9DDCF" d="M34 0L-16 0L-22 18Z" />
-                    <path fill="#8FB39E" d="M34 0L-16 0L-19 9Z" />
+                    <path fill="#C3D8F5" d="M34 0L-16 0L-22 18Z" />
+                    <path fill="#86A8DA" d="M34 0L-16 0L-19 9Z" />
                 </g>
             </g>
         </svg>

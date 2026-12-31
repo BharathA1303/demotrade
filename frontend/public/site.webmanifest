@@ -4,8 +4,8 @@
     "description": "India's most comprehensive paper trading platform. Practice stock trading strategies on NSE & BSE markets — free forever.",
     "start_url": "/",
     "display": "standalone",
-    "background_color": "#04132F",
-    "theme_color": "#04132F",
+    "background_color": "#E4F2FF",
+    "theme_color": "#E4F2FF",
     "icons": [
         {
             "src": "/papertrade-icon-192.png",

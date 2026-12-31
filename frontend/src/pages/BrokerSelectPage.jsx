@@ -63,12 +63,6 @@ const BP_STYLES = `
   }
   @keyframes bpGlow { 0%,100%{transform:scale(1);opacity:.7} 50%{transform:scale(1.08);opacity:1} }
 
-  /* candlestick watermark */
-  .bp-chart-bg {
-    position: absolute; inset: 0;
-    opacity: 0.09; pointer-events: none;
-  }
-
   /* Logo */
   .bp-logo {
     display: flex; align-items: center; gap: 1rem;
@@ -333,43 +327,6 @@ function BrokerCard({ broker, selected, onSelect }) {
   );
 }
 
-/* ═══════════════════════════════════════════════════════════════
-   Candlestick watermark SVG (reused from login page style)
-   ═══════════════════════════════════════════════════════════════ */
-function ChartWatermark() {
-  return (
-    <svg
-      viewBox="0 0 640 520"
-      preserveAspectRatio="xMidYMid slice"
-      width="100%" height="100%"
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id="bpGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%"   stopColor="#00B67A" stopOpacity="0.35" />
-          <stop offset="100%" stopColor="#00B67A" stopOpacity="0"    />
-        </linearGradient>
-      </defs>
-      <polygon
-        points="0,460 60,418 115,394 170,410 220,368 275,342 325,295 378,316 425,268 478,248 525,206 572,182 610,158 640,138 640,520 0,520"
-        fill="url(#bpGrad)"
-      />
-      <polyline
-        points="0,460 60,418 115,394 170,410 220,368 275,342 325,295 378,316 425,268 478,248 525,206 572,182 610,158 640,138"
-        fill="none" stroke="#00B67A" strokeWidth="1.8"
-        strokeLinecap="round" strokeLinejoin="round"
-      />
-      <line x1="60"  y1="406" x2="60"  y2="430" stroke="#00B67A" strokeWidth="1.5"/>
-      <rect x="52"  y="410" width="16" height="16" fill="#00B67A" rx="2"/>
-      <line x1="275" y1="330" x2="275" y2="356" stroke="#00B67A" strokeWidth="1.5"/>
-      <rect x="267" y="334" width="16" height="17" fill="#00B67A" rx="2"/>
-      <line x1="425" y1="256" x2="425" y2="280" stroke="#00B67A" strokeWidth="1.5"/>
-      <rect x="417" y="260" width="16" height="17" fill="#00B67A" rx="2"/>
-      <line x1="170" y1="398" x2="170" y2="424" stroke="#F87171" strokeWidth="1.5"/>
-      <rect x="162" y="403" width="16" height="18" fill="#F87171" rx="2"/>
-    </svg>
-  );
-}
 
 /* ═══════════════════════════════════════════════════════════════
    Main page
@@ -512,9 +469,6 @@ export default function BrokerSelectPage() {
           LEFT — dark navy branding panel
           ══════════════════════════════════════════════ */}
       <div className="bp-left">
-
-        {/* candlestick chart watermark */}
-        <div className="bp-chart-bg"><ChartWatermark /></div>
 
         {/* Logo */}
         <div className="bp-logo">

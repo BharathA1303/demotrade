@@ -7,7 +7,7 @@ import { useAuthStore } from "../stores/useAuthStore";
 import toast from "react-hot-toast";
 import usePageMeta from "../hooks/usePageMeta";
 import { hasUserSessionCookie } from "../utils/authSessionCookie";
-import PaperScene from "../components/auth/PaperScene";
+import { PaperWaves, PeekingCoin, StickerToys } from "../components/auth/LoginToys";
 import "../styles/login.css";
 
 const MOTION_OK = "(prefers-reduced-motion: no-preference)";
@@ -20,10 +20,11 @@ function PwdStrength({ password }) {
     /[0-9]/.test(password),
     /[^A-Za-z0-9]/.test(password),
   ].filter(Boolean).length;
-  const label = !password ? "" : score <= 1 ? "Weak" : score <= 2 ? "Okay" : "Strong";
+  const label = score <= 1 ? "Weak" : score <= 2 ? "Okay" : "Strong";
+  if (!password) return null;
   return (
     <div className="pt-strength" data-level={label.toLowerCase()}>
-      {[1, 2, 3, 4].map((i) => <span key={i} className={password && i <= score ? "on" : ""} />)}
+      {[1, 2, 3, 4].map((i) => <span key={i} className={i <= score ? "on" : ""} />)}
       <em aria-live="polite">{label}</em>
     </div>
   );
@@ -58,10 +59,13 @@ function PasswordField(props) {
 
 function SubmitButton({ loading, loadingText, children }) {
   return (
-    <button type="submit" className="pt-submit" disabled={loading}>
-      <span>{loading ? loadingText : children}</span>
-      {loading ? <Loader2 size={20} className="pt-spin" /> : <Send size={20} className="pt-send" />}
-    </button>
+    // The wrapper takes the GSAP reveal; the button keeps its own CSS press transition.
+    <div>
+      <button type="submit" className="pt-submit" disabled={loading}>
+        <span>{loading ? loadingText : children}</span>
+        {loading ? <Loader2 size={20} className="pt-spin" /> : <Send size={20} className="pt-send" />}
+      </button>
+    </div>
   );
 }
 
@@ -99,47 +103,41 @@ export default function LoginPage() {
   const [regAgree, setRegAgree]         = useState(false);
   const [regLoading, setRegLoading]     = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [shy, setShy] = useState(false);
 
   const shellRef   = useRef(null);
-  const sheetRef   = useRef(null);
+  const cardRef   = useRef(null);
   const bodyRef    = useRef(null);
   const prevHeight = useRef(null);
 
-  // Entrance: the sheet feeds in like printer paper, the headline rises, the stamp lands.
+  // Entrance: headline lines pop up one by one while the card settles in.
   useLayoutEffect(() => {
     if (!canAnimate()) return undefined;
     let cancelled = false;
     const ctx = gsap.context(() => {
-      gsap.timeline()
-        .set(sheetRef.current, { yPercent: -101 })
-        .to(sheetRef.current, { yPercent: -58, duration: 0.38, ease: "power2.inOut" })
-        .to(sheetRef.current, { yPercent: -24, duration: 0.34, ease: "power2.inOut" })
-        .to(sheetRef.current, { yPercent: 0, duration: 0.55, ease: "power3.out", clearProps: "transform" });
-      gsap.set(".pt-line > span", { yPercent: 115 });
-      gsap.set(".pt-stamp", { autoAlpha: 0 });
-      gsap.from(".pt-sub", { autoAlpha: 0, y: 18, duration: 0.7, ease: "power3.out", delay: 0.6 });
+      gsap.from(cardRef.current, { y: 46, autoAlpha: 0, duration: 0.7, ease: "power3.out", clearProps: "transform,opacity,visibility" });
+      gsap.set(".pt-line > span", { yPercent: 120, rotation: 5, transformOrigin: "0% 100%" });
+      gsap.set(".pt-squiggle path", { strokeDashoffset: 1 });
+      gsap.from(".pt-sub", { autoAlpha: 0, y: 16, duration: 0.6, ease: "power3.out", delay: 0.7 });
     }, shellRef);
 
     // Wait briefly for the display font so the headline doesn't swap mid-animation.
     Promise.race([
-      document.fonts?.load('1em "Rozha One"').catch(() => {}),
+      document.fonts?.load('800 1em "Bricolage Grotesque"').catch(() => {}),
       new Promise((resolve) => { setTimeout(resolve, 700); }),
     ]).then(() => {
       if (cancelled) return;
       ctx.add(() => {
         gsap.timeline()
-          .to(".pt-line > span", { yPercent: 0, duration: 0.95, ease: "expo.out", stagger: 0.12 })
-          .fromTo(".pt-stamp",
-            { autoAlpha: 0, scale: 2.4, rotation: 6 },
-            { autoAlpha: 1, scale: 1, rotation: -9, duration: 0.38, ease: "power4.in" }, "-=0.25")
-          .fromTo(".pt-headline", { y: 0 }, { y: 5, duration: 0.07, yoyo: true, repeat: 1 });
+          .to(".pt-line > span", { yPercent: 0, rotation: 0, duration: 0.9, ease: "back.out(1.5)", stagger: 0.09 })
+          .to(".pt-squiggle path", { strokeDashoffset: 0, duration: 0.6, ease: "power2.inOut" }, "-=0.35");
       });
     });
 
     return () => { cancelled = true; ctx.revert(); };
   }, []);
 
-  // Tab change: the paper grows or shrinks to fit the new form.
+  // Tab change: the card grows or shrinks to fit the new form.
   const switchTab = (next) => {
     if (next === tab) return;
     prevHeight.current = bodyRef.current?.offsetHeight ?? null;
@@ -159,9 +157,9 @@ export default function LoginPage() {
     return () => ctx.revert();
   }, [tab]);
 
-  const nudgeSheet = () => {
-    if (!sheetRef.current || !canAnimate()) return;
-    gsap.fromTo(sheetRef.current, { x: 0 },
+  const nudgeCard = () => {
+    if (!cardRef.current || !canAnimate()) return;
+    gsap.fromTo(cardRef.current, { x: 0 },
       { keyframes: { x: [0, -9, 8, -5, 3, 0] }, duration: 0.45, ease: "power1.inOut", clearProps: "transform" });
   };
 
@@ -223,7 +221,7 @@ export default function LoginPage() {
       }
       handleAuthSuccess(result?.user);
     } catch (err) {
-      nudgeSheet();
+      nudgeCard();
       const code = err.code;
       if (code === "auth/email-not-verified") {
         try { await resendVerification(loginEmail, loginPass); toast.error("Email not verified. We sent a new verification link."); }
@@ -255,7 +253,7 @@ export default function LoginPage() {
         navigate("/dashboard");
       }
     } catch (err) {
-      nudgeSheet();
+      nudgeCard();
       const code = err.code;
       if (code === "auth/email-already-in-use") toast.error("Email already registered. Try signing in.");
       else if (code === "auth/weak-password")   toast.error("Password is too weak.");
@@ -306,91 +304,93 @@ export default function LoginPage() {
   };
 
   const isLogin = tab === "login";
+  const isPassword = (el) => el?.autocomplete?.endsWith("password") ?? false;
 
   return (
-    <div className="pt-shell" ref={shellRef}>
+    <div className="pt-shell" ref={shellRef} data-tab={tab}>
+      <PaperWaves />
+
       <section className="pt-hero">
         <header className="pt-top">
           <a href="/" className="pt-brand">
-            <img src="/papertrade-logo-on-dark.webp" alt="PaperTrade" width="914" height="213" />
+            <img src="/papertrade-logo.webp" alt="PaperTrade" width="914" height="213" />
           </a>
           <a href="/admin" className="pt-admin">Admin panel</a>
         </header>
 
         <div className="pt-copy">
-          <div className="pt-title">
-            <h1 className="pt-headline">
-              <span className="pt-line"><span>Big trades.</span></span>{" "}
-              <span className="pt-line pt-accent"><span>Paper money.</span></span>
-            </h1>
-            <span className="pt-stamp" aria-hidden="true">Not legal tender</span>
-          </div>
+          <h1 className="pt-headline">
+            <span className="pt-line"><span>Trade like</span></span>{" "}
+            <span className="pt-line"><span>it{"\u2019"}s real.</span></span>{" "}
+            <span className="pt-line pt-blue"><span>Lose like</span></span>{" "}
+            <span className="pt-line pt-blue"><span>it{"\u2019"}s not.</span></span>
+            <svg className="pt-squiggle" viewBox="0 0 300 24" preserveAspectRatio="none" aria-hidden="true">
+              <path pathLength="1" d="M4 15C30 2 48 2 70 13S112 23 138 12S182 3 206 13S250 22 296 8" />
+            </svg>
+          </h1>
           <p className="pt-sub">
-            Start with {"₹"}10,00,000 in virtual cash and trade live NSE and BSE prices.
-            <span className="pt-sub-more"> Get one wrong and nothing real is lost.</span>
+            {"\u20b9"}10,00,000 in virtual cash. Live NSE and BSE prices. Zero real money.
           </p>
         </div>
 
-        <PaperScene />
+        <StickerToys />
       </section>
 
-      <main className="pt-slot">
-        <div className="pt-sheet" ref={sheetRef}>
-          <div className="pt-sheet-head">
-            <h2>{isLogin ? "Welcome back" : "Open your account"}</h2>
-            <p>{isLogin ? "Log in to your paper trading account." : "It’s free, and there’s no real money involved."}</p>
-          </div>
+      <main className="pt-side">
+        <div className="pt-card-wrap" onFocus={(e) => setShy(isPassword(e.target))} onBlur={() => setShy(false)}>
+          <PeekingCoin shy={shy} />
+          <div className="pt-card" ref={cardRef}>
+            <h2>{isLogin ? "Welcome back" : "Create your account"}</h2>
 
-          <div className="pt-tabs" data-tab={tab}>
-            <button type="button" aria-pressed={isLogin} onClick={() => switchTab("login")}>Log in</button>
-            <button type="button" aria-pressed={!isLogin} onClick={() => switchTab("register")}>Create account</button>
-          </div>
+            <div className="pt-tabs" data-tab={tab}>
+              <button type="button" aria-pressed={isLogin} onClick={() => switchTab("login")}>Log in</button>
+              <button type="button" aria-pressed={!isLogin} onClick={() => switchTab("register")}>Sign up</button>
+            </div>
 
-          <div ref={bodyRef}>
-            {isLogin ? (
-              <div key="login">
-                <form className="pt-reveal" onSubmit={handleLogin}>
-                  <Field id="login-email" label="Email" type="email" placeholder="you@email.com" autoComplete="email"
-                         value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} />
-                  <PasswordField id="login-pass" label="Password" placeholder="Your password" autoComplete="current-password"
-                         value={loginPass} onChange={(e) => setLoginPass(e.target.value)}
-                         action={<button type="button" className="pt-link" onClick={handleForgotPassword}>Forgot password?</button>} />
-                  <SubmitButton loading={loginLoading} loadingText="Logging in">Log in</SubmitButton>
-                </form>
-                <GoogleButton loading={googleLoading} onClick={handleGoogleLogin}>
-                  {googleLoading ? "Logging in with Google" : "Continue with Google"}
-                </GoogleButton>
-                <p className="pt-terms">
-                  By logging in, you agree to our <a href="/terms">Terms &amp; Privacy Policy</a>
-                </p>
-              </div>
-            ) : (
-              <div key="register">
-                <form className="pt-reveal" onSubmit={handleRegister}>
-                  <div className="pt-pair">
-                    <Field id="reg-first" label="First name" type="text" placeholder="First name" autoComplete="given-name"
-                           value={regFname} onChange={(e) => setRegFname(e.target.value)} />
-                    <Field id="reg-last" label="Last name" type="text" placeholder="Last name" autoComplete="family-name"
-                           value={regLname} onChange={(e) => setRegLname(e.target.value)} />
-                  </div>
-                  <Field id="reg-email" label="Email" type="email" placeholder="you@email.com" autoComplete="email"
-                         value={regEmail} onChange={(e) => setRegEmail(e.target.value)} />
-                  <div>
+            <div ref={bodyRef}>
+              {isLogin ? (
+                <div key="login">
+                  <form className="pt-reveal" onSubmit={handleLogin}>
+                    <Field id="login-email" label="Email" type="email" placeholder="you@email.com" autoComplete="email"
+                           value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} />
+                    <PasswordField id="login-pass" label="Password" placeholder="Your password" autoComplete="current-password"
+                           value={loginPass} onChange={(e) => setLoginPass(e.target.value)}
+                           action={<button type="button" className="pt-link" onClick={handleForgotPassword}>Forgot password?</button>} />
+                    <SubmitButton loading={loginLoading} loadingText="Logging in">Log in</SubmitButton>
+                  </form>
+                  <GoogleButton loading={googleLoading} onClick={handleGoogleLogin}>
+                    {googleLoading ? "Logging in with Google" : "Continue with Google"}
+                  </GoogleButton>
+                  <p className="pt-terms">
+                    By logging in, you agree to our <a href="/terms">Terms &amp; Privacy Policy</a>
+                  </p>
+                </div>
+              ) : (
+                <div key="register">
+                  <form className="pt-reveal" onSubmit={handleRegister}>
+                    <div className="pt-pair">
+                      <Field id="reg-first" label="First name" type="text" placeholder="First name" autoComplete="given-name"
+                             value={regFname} onChange={(e) => setRegFname(e.target.value)} />
+                      <Field id="reg-last" label="Last name" type="text" placeholder="Last name" autoComplete="family-name"
+                             value={regLname} onChange={(e) => setRegLname(e.target.value)} />
+                    </div>
+                    <Field id="reg-email" label="Email" type="email" placeholder="you@email.com" autoComplete="email"
+                           value={regEmail} onChange={(e) => setRegEmail(e.target.value)} />
                     <PasswordField id="reg-pass" label="Password" placeholder="At least 6 characters" autoComplete="new-password"
-                           value={regPass} onChange={(e) => setRegPass(e.target.value)} />
-                    <PwdStrength password={regPass} />
-                  </div>
-                  <label className="pt-agree">
-                    <input type="checkbox" required checked={regAgree} onChange={(e) => setRegAgree(e.target.checked)} />
-                    <span>I agree to the <a href="/terms">Terms of Service</a> and <a href="/privacy">Privacy Policy</a></span>
-                  </label>
-                  <SubmitButton loading={regLoading} loadingText="Creating account">Create account</SubmitButton>
-                </form>
-                <GoogleButton loading={googleLoading} onClick={handleGoogleRegister}>
-                  {googleLoading ? "Signing up with Google" : "Sign up with Google"}
-                </GoogleButton>
-              </div>
-            )}
+                           value={regPass} onChange={(e) => setRegPass(e.target.value)}
+                           action={<PwdStrength password={regPass} />} />
+                    <label className="pt-agree">
+                      <input type="checkbox" required checked={regAgree} onChange={(e) => setRegAgree(e.target.checked)} />
+                      <span>I agree to the <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a></span>
+                    </label>
+                    <SubmitButton loading={regLoading} loadingText="Creating account">Create account</SubmitButton>
+                  </form>
+                  <GoogleButton loading={googleLoading} onClick={handleGoogleRegister}>
+                    {googleLoading ? "Signing up with Google" : "Sign up with Google"}
+                  </GoogleButton>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </main>

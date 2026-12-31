@@ -1,12 +1,12 @@
 # DemoTrade on Azure Ubuntu 24.04
 
-Target `azureuser@4.240.115.71`, TCP 22, directory `/opt/demotrade`. Use HTTP only to check reachability with disposable data. Anyone on the network path can read or change HTTP traffic. Set up trusted HTTPS before entering passwords, sending tokens or linking brokers.
+Target `azureuser@4.240.115.71`, TCP 22, directory `/opt/demotrade`. Public site https://papertrade.ddns.net. HTTP redirects to HTTPS except for certificate validation.
 
 Only `.github/workflows/deploy-demo.yml` deploys. A main push or manual run builds both images in parallel, including Vite dist, then pulls matching SHA/run-ID tags from GHCR. The VPS never builds source. The old alphasync-real workflow is disabled and archived with its scripts in the original checkout only. Leave the old VPS and database untouched until acceptance.
 
 ## 1. Prepare access
 
-1. In Azure, open ubuntu-vps ? Networking ? Network settings ? inbound port rules. Allow TCP 80 from your test IP or Internet for public HTTP. Allow TCP 22 from your admin IP and deployment runner egress. Check effective rules at both subnet and NIC and any active UFW rules. Keep 3002, 8002, 5432 and 6379 closed. See [Azure NSG setup](https://learn.microsoft.com/en-us/azure/virtual-machines/windows/nsg-quickstart-portal).
+1. In Azure, open ubuntu-vps -> Networking -> Network settings -> inbound port rules. Allow public TCP 80 for HTTP-01 validation and redirects, and TCP 443 for HTTPS. Allow TCP 22 from your admin IP and deployment runner egress. Check effective rules at both subnet and NIC and any active UFW rules. Keep 3002, 8002, 5432 and 6379 closed. See [Azure NSG setup](https://learn.microsoft.com/en-us/azure/virtual-machines/windows/nsg-quickstart-portal).
 2. Standard ubuntu-latest runners use changing IPs. A home-IP-only rule blocks Actions. Prefer a runner with fixed egress and change the deploy job's runs-on label accordingly. With the supplied runner, allow the current Actions ranges or temporarily allow TCP 22 from Internet during a supervised run with password login disabled. Close temporary access afterwards. Future pushes need runner access too. See [GitHub runner networking](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 3. Use your existing VM login for bootstrap. In Git Bash from the project directory, create a dedicated Actions key. Keep the private half outside the repo. Confirm the VM host fingerprint via Azure's trusted console before accepting SSH.
 
@@ -15,7 +15,7 @@ host=azureuser@4.240.115.71
 ssh-keygen -t ed25519 -N '' -f ~/.ssh/demotrade_actions -C demotrade-actions
 ssh "$host" 'umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys' < ~/.ssh/demotrade_actions.pub
 ssh "$host" 'install -d -m 700 /opt/demotrade; docker compose version; docker info >/dev/null'
-scp deploy/activate-brokerdemo-nginx "$host:/opt/demotrade/"
+scp deploy/activate-brokerdemo-nginx deploy/reload-brokerdemo-tls "$host:/opt/demotrade/"
 ```
 
 On the VM as azureuser, install the root-owned helper. It copies one named site, tests Nginx and reloads, restoring the prior file on failure. Review the helper and site before enabling deployment. The [Docker group has root-level privileges](https://docs.docker.com/engine/install/linux-postinstall/). Protect main and restrict write access accordingly.
@@ -27,17 +27,37 @@ printf '%s\n' 'azureuser ALL=(root) NOPASSWD: /usr/local/sbin/activate-brokerdem
 sudo visudo -cf brokerdemo.sudoers && sudo install -o root -g root -m 0440 brokerdemo.sudoers /etc/sudoers.d/brokerdemo
 sudo visudo -c
 sudo nginx -t
-sudo nginx -T 2>&1 | grep -F 'server_name 4.240.115.71' || true
+sudo nginx -T 2>&1 | grep -F 'server_name papertrade.ddns.net' || true
 awk '{print "4.240.115.71", $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
 Save the last line for SERVER_KNOWN_HOSTS. An ordinary Ubuntu default site can stay enabled. An [exact server name](https://nginx.org/en/docs/http/request_processing.html) wins over the default. If another site names this same IP, resolve that duplicate before deployment. Never disable unrelated sites. If the duplicate is specifically the unused default symlink, run `sudo unlink /etc/nginx/sites-enabled/default && sudo nginx -t && sudo systemctl reload nginx`.
 
+### HTTPS bootstrap for a fresh VM
+
+Skip issuance on an already configured host. Point the No-IP A record at the VM first.
+Keep the free hostname confirmed every 30 days. After accepting the Let's Encrypt terms,
+use the first HTTP server block from deploy/nginx/brokerdemo.conf for initial validation.
+Run these commands in /opt/demotrade with brokerdemo.conf copied there from deploy/nginx/.
+
+```bash
+sudo apt-get install -y certbot
+sudo install -d -m 755 /var/www/brokerdemo-acme/.well-known/acme-challenge
+sed -n '/^server {$/,/^}$/ { p; /^}$/q; }' brokerdemo.conf | sudo tee /etc/nginx/sites-enabled/brokerdemo-bootstrap
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot certonly --webroot -w /var/www/brokerdemo-acme -d papertrade.ddns.net
+sudo install -m 0755 reload-brokerdemo-tls /etc/letsencrypt/renewal-hooks/deploy/
+sudo mv /etc/nginx/sites-enabled/brokerdemo-bootstrap /etc/nginx/sites-available/brokerdemo-bootstrap
+sudo /usr/local/sbin/activate-brokerdemo-nginx
+sudo systemctl enable --now certbot.timer
+sudo certbot renew --cert-name papertrade.ddns.net --dry-run --run-deploy-hooks
+```
+
 ## 2. Firebase and VM configuration
 
-In Firebase Console ? Authentication ? Sign-in method, enable the providers you use (Google and/or Email/Password). In Settings ? Authorized domains add `4.240.115.71` without scheme or port. Keep the SDK authDomain from the Firebase web app. Register the future domain too. See [Firebase sign-in setup](https://firebase.google.com/docs/auth/web/google-signin). Providers may require HTTPS or reject raw IP callbacks even when the app is configured correctly.
+In Firebase Console -> Authentication -> Sign-in method, enable the providers you use (Google and/or Email/Password). In Settings -> Authorized domains add `papertrade.ddns.net` without scheme or port. Keep the SDK authDomain from the Firebase web app. Keep the hostname active with No-IP and remove it from Firebase before releasing it. See [Firebase sign-in setup](https://firebase.google.com/docs/auth/web/google-signin). Providers may require HTTPS or reject raw IP callbacks even when the app is configured correctly.
 
-Download a private JSON key for the same project from Project settings ? Service accounts. In Git Bash, adjust the source filename.
+Download a private JSON key for the same project from Project settings -> Service accounts. In Git Bash, adjust the source filename.
 
 ```bash
 scp ~/Downloads/firebase-credentials.json azureuser@4.240.115.71:/opt/demotrade/firebase-credentials.json
@@ -53,7 +73,7 @@ chmod 640 firebase-credentials.json
 if [ ! -e .env ]; then
   read -rp 'Verified Firebase admin email: ' admin
   cat > .env <<EOF
-PUBLIC_ORIGIN=http://4.240.115.71
+PUBLIC_ORIGIN=https://papertrade.ddns.net
 ROOT_ADMIN_EMAIL=$admin
 DEMO_POSTGRES_USER=alphasync_demo
 DEMO_POSTGRES_DB=alphasync_demo
@@ -88,20 +108,20 @@ XAI_API_KEY=
 # ALICE_BLUE_REDIRECT_URI=https://trade.example.com/broker/callback
 ```
 
-CORS defaults to PUBLIC_ORIGIN alone. Both callback defaults are `http://4.240.115.71/broker/callback`. Register exact callback URLs with each provider. For a domain, point DNS to the VM, allow 443, update the tracked Nginx server_name and TLS configuration with a valid certificate, change PUBLIC_ORIGIN to the HTTPS origin without a trailing slash, update provider registrations and redeploy. Server-only Nginx edits are overwritten.
+CORS defaults to PUBLIC_ORIGIN alone. Both callback defaults are `https://papertrade.ddns.net/broker/callback`. Register exact callback URLs with each provider. Keep the hostname consistent in the workflow, activation script, certificate hook, Compose and Nginx. Server-only Nginx edits are overwritten.
 
 ## 3. GitHub settings before the first push
 
-In [BharathA1303/demotrade](https://github.com/BharathA1303/demotrade) ? Settings ? Actions ? General enable Actions and permit actions/checkout, actions/setup-node and docker/{login,setup-buildx,build-push}-action. The workflow requests contents read and packages write for builds, packages read for deployment. Allow these in repository/organization policy. For existing GHCR packages grant this repository Actions write access. The automatic GITHUB_TOKEN handles both GHCR operations. See [GitHub's image publishing guide](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images).
+In [BharathA1303/demotrade](https://github.com/BharathA1303/demotrade) -> Settings -> Actions -> General enable Actions and permit actions/checkout, actions/setup-node and docker/{login,setup-buildx,build-push}-action. The workflow requests contents read and packages write for builds, packages read for deployment. Allow these in repository/organization policy. For existing GHCR packages grant this repository Actions write access. The automatic GITHUB_TOKEN handles both GHCR operations. See [GitHub's image publishing guide](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images).
 
-In Settings ? Secrets and variables ? Actions ? Secrets create exactly two required repository secrets. No optional secrets.
+In Settings -> Secrets and variables -> Actions -> Secrets create exactly two required repository secrets. No optional secrets.
 
 | Name | Value |
 | --- | --- |
 | SERVER_SSH_KEY | Full multiline contents of ~/.ssh/demotrade_actions including header and footer |
 | SERVER_KNOWN_HOSTS | Complete IP, key type and public key line from step 1 |
 
-Under Variables create these six required repository variables from Firebase ? Project settings ? General ? Your apps ? Web app ? SDK config. These are public in the JS bundle. Never use service account values here.
+Under Variables create these six required repository variables from Firebase -> Project settings -> General -> Your apps -> Web app -> SDK config. These are public in the JS bundle. Never use service account values here.
 
 ```text
 VITE_FIREBASE_API_KEY              apiKey
@@ -145,10 +165,10 @@ dc logs --tail 60 demo-backend
 dc exec -T demo-redis redis-cli CONFIG GET maxmemory maxmemory-policy save appendonly
 dc exec -T demo-pg sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 docker stats --no-stream brokerdemo-backend brokerdemo-frontend brokerdemo-pg brokerdemo-redis
-curl -fsS -H 'Host: 4.240.115.71' http://127.0.0.1/api/health
+curl -fsS --resolve papertrade.ddns.net:443:127.0.0.1 https://papertrade.ddns.net/api/health
 ```
 
-From your workstation run `curl.exe -fsS http://4.240.115.71/health` (expect ok) and `curl.exe -fsS http://4.240.115.71/api/health` (expect healthy JSON). Check the SPA at /. After HTTPS, verify sign-in, a 101 upgrade under /ws/, watchlist additions and removals, moving 1m and 5m candles, 2m and 3m history after reconnect, and simulated limit-order fill and cancellation during market hours. Compare timestamps and check logs for pool timeouts. Avoid live funds.
+From your workstation run `curl.exe -fsS https://papertrade.ddns.net/health` (expect ok) and `curl.exe -fsS https://papertrade.ddns.net/api/health` (expect healthy JSON). Check the SPA at /. After HTTPS, verify sign-in, a 101 upgrade under /ws/, watchlist additions and removals, moving 1m and 5m candles, 2m and 3m history after reconnect, and simulated limit-order fill and cancellation during market hours. Compare timestamps and check logs for pool timeouts. Avoid live funds.
 
 For a failed rollout, inspect Actions and container logs. A failed health check can leave changed containers running. Revert the offending commit on main and redeploy. The Nginx helper restores the previous site file on test/reload failure. App rollback does not reverse database changes. Back up Postgres and uploads before schema or data changes.
 
@@ -178,7 +198,7 @@ These are Compose defaults. Override numeric values in /opt/demotrade/.env and r
 | Setting | Reason and trade-off |
 | --- | --- |
 | DEBUG=false, SQL_ECHO=false | Disable debug authentication fallback and SQL tracing independently. |
-| json-file 5m ? 3 | Rotate each container's stdout/stderr at about 15 MiB total per service. Host Nginx logs and image layers are separate. |
+| json-file 5m -> 3 | Rotate each container's stdout/stderr at about 15 MiB total per service. Host Nginx logs and image layers are separate. |
 | DB_POOL_SIZE=5, DB_MAX_OVERFLOW=5 | One Gunicorn worker can use up to 10 pooled connections including bursts, previously 30. Concurrent requests may queue. |
 | WORKER_MARKET_DATA_INTERVAL=1 | Double the post-sweep delay from 0.5 s. Watchlist DB refresh remains every 20 sweeps, now at least about 20 s apart. Poll-only prices and triggers can arrive later. Closed-market sleep stays 60 s and missing-session sleep 10 s. |
 | PRICE_STREAM_INTERVAL=2 | Previously unused. Space out aggregate ticker, indices and commodities writes only. Zero restores every sweep. WebSocket ticks and individual quote events still flow. |

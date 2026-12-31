@@ -18,7 +18,7 @@ services:
       - ./firebase-credentials.json:/app/firebase-credentials.json:ro
     environment:
       - APP_NAME=AlphaSync-Demo
-      - PUBLIC_ORIGIN=${PUBLIC_ORIGIN:-http://4.240.115.71}
+      - PUBLIC_ORIGIN=${PUBLIC_ORIGIN:-https://papertrade.ddns.net}
       - DEBUG=false
       - SQL_ECHO=false
       - DB_POOL_SIZE=${DB_POOL_SIZE:-5}
@@ -30,7 +30,7 @@ services:
       - SNAPSHOT_INTERVAL_SEC=${SNAPSHOT_INTERVAL_SEC:-10}
       - DATABASE_URL=postgresql+asyncpg://${DEMO_POSTGRES_USER:-alphasync_demo}:${DEMO_POSTGRES_PASSWORD:?Set DEMO_POSTGRES_PASSWORD}@demo-pg:5432/${DEMO_POSTGRES_DB:-alphasync_demo}
       - REDIS_URL=redis://demo-redis:6379/0
-      - CORS_ORIGINS=${CORS_ORIGINS:-["${PUBLIC_ORIGIN:-http://4.240.115.71}"]}
+      - CORS_ORIGINS=${CORS_ORIGINS:-["${PUBLIC_ORIGIN:-https://papertrade.ddns.net}"]}
       - CORS_ORIGIN_REGEX=^$$
       - BROKER_ENCRYPTION_KEY=${BROKER_ENCRYPTION_KEY:?BROKER_ENCRYPTION_KEY must be set in .env}
       - SIMULATION_MODE=true
@@ -39,9 +39,9 @@ services:
       - ZEBU_API_URL=${ZEBU_API_URL:-https://go.mynt.in/NorenWClientTP}
       - ZEBU_API_SECRET=${ZEBU_API_SECRET:-}
       - ZEBU_VENDOR_CODE=${ZEBU_VENDOR_CODE:-}
-      - ZEBU_REDIRECT_URI=${ZEBU_REDIRECT_URI:-${PUBLIC_ORIGIN:-http://4.240.115.71}/broker/callback}
+      - ZEBU_REDIRECT_URI=${ZEBU_REDIRECT_URI:-${PUBLIC_ORIGIN:-https://papertrade.ddns.net}/broker/callback}
       - ZEBU_OAUTH_CLIENT_ID=${ZEBU_OAUTH_CLIENT_ID:-}
-      - ALICE_BLUE_REDIRECT_URI=${ALICE_BLUE_REDIRECT_URI:-${PUBLIC_ORIGIN:-http://4.240.115.71}/broker/callback}
+      - ALICE_BLUE_REDIRECT_URI=${ALICE_BLUE_REDIRECT_URI:-${PUBLIC_ORIGIN:-https://papertrade.ddns.net}/broker/callback}
       - FIREBASE_CREDENTIALS_PATH=/app/firebase-credentials.json
       - ROOT_ADMIN_EMAIL=${ROOT_ADMIN_EMAIL:?Set ROOT_ADMIN_EMAIL}
       - ADMIN_EMAIL_ALLOWLIST=["${ROOT_ADMIN_EMAIL}"]

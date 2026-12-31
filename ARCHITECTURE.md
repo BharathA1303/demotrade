@@ -77,7 +77,7 @@
 | Component | Technology |
 |-----------|-----------|
 | VPS | Azure Ubuntu 24.04 |
-| Reverse proxy | Nginx on port 80 for initial checks |
+| Reverse proxy | Nginx HTTPS on 443 with HTTP redirects on 80 |
 | Containers | Docker + Docker Compose |
 | Container Registry | GitHub Container Registry (ghcr.io) |
 | CI/CD | GitHub Actions |

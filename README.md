@@ -88,7 +88,7 @@ AlphaSync is a **virtual (paper) trading platform** for the Indian stock market 
 - **VPS**: Azure Ubuntu 24.04 with Nginx
 - **Containers**: Docker + Docker Compose (4 services)
 - **CI/CD**: GitHub Actions → GHCR → auto-deploy on push to main
-- **HTTP** on port 80 for initial checks. Configure HTTPS before signing in.
+- **HTTPS** at [papertrade.ddns.net](https://papertrade.ddns.net) with automatic certificate renewal.
 
 ---
 

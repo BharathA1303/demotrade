@@ -1,2 +1,3 @@
 *.sh text eol=lf
 deploy/activate-brokerdemo-nginx text eol=lf
+deploy/reload-brokerdemo-tls text eol=lf

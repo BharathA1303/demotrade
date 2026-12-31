@@ -113,14 +113,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Validate Compose and HTTP proxy
+      - name: Validate Compose and HTTPS proxy
         env:
           DEMO_POSTGRES_PASSWORD: validation
           ROOT_ADMIN_EMAIL: test@example.org
           BROKER_ENCRYPTION_KEY: dummy-validation-key-with-no-access
         run: |
           docker compose -p brokerdemo -f docker-compose.demo.yml config -q
-          docker run --rm -v "$PWD/deploy/nginx/brokerdemo.conf:/etc/nginx/conf.d/default.conf:ro" nginx:alpine nginx -t
+          # Use an ephemeral certificate only for the CI syntax test.
+          certdir=$(mktemp -d)
+          trap 'rm -f "$certdir/fullchain.pem" "$certdir/privkey.pem"; rmdir "$certdir"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=papertrade.ddns.net' \
+            -keyout "$certdir/privkey.pem" -out "$certdir/fullchain.pem"
+          docker run --rm \
+            -v "$certdir:/etc/letsencrypt/live/papertrade.ddns.net:ro" \
+            -v "$PWD/deploy/nginx/brokerdemo.conf:/etc/nginx/conf.d/default.conf:ro" nginx:alpine nginx -t
       - name: Deploy prebuilt images over SSH
         env:
           KEY: ${{ secrets.SERVER_SSH_KEY }}

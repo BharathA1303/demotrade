@@ -19,8 +19,8 @@ sudo -n /usr/local/sbin/activate-brokerdemo-nginx
 for path in /health /api/health /; do
   # A reload can return while old workers still serve the default site.
   for attempt in {1..10}; do
-    status=$(curl -sS --max-time 5 -H 'Host: 4.240.115.71' \
-      -o /dev/null -w '%{http_code}' "http://127.0.0.1$path") || status=000
+    status=$(curl -sS --max-time 5 --resolve papertrade.ddns.net:443:127.0.0.1 \
+      -o /dev/null -w '%{http_code}' "https://papertrade.ddns.net$path") || status=000
     echo "GET $path -> $status (attempt $attempt)"
     if [[ $status == 200 ]]; then break; fi
     if [[ $attempt == 10 ]]; then exit 1; fi

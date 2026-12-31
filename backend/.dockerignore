@@ -1,0 +1,13 @@
+__pycache__
+*.pyc
+*.pyo
+.git
+*.db
+.env
+uploads/avatars/*
+
+.env.*
+*.log
+*credentials*.json
+*adminsdk*.json
+*.pem

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Install this helper once as root. Keep the backup outside sites-enabled.
+set -euo pipefail
+site=/etc/nginx/sites-enabled/brokerdemo.conf
+backup=/etc/nginx/sites-available/brokerdemo.previous
+had_site=false
+if [[ -f $site ]]; then
+  cp "$site" "$backup"
+  had_site=true
+fi
+install -m 0644 /opt/demotrade/brokerdemo.conf "$site"
+if ! /usr/sbin/nginx -t || ! /usr/bin/systemctl reload nginx; then
+  if $had_site; then
+    cp "$backup" "$site"
+  else
+    rm -f "$site"
+  fi
+  exit 1
+fi

@@ -34,7 +34,7 @@ export default function AdminAccessPage() {
         <div style={styles.shell}>
             <div style={styles.card}>
                 <div style={styles.badge}>Admin Access</div>
-                <h1 style={styles.title}>AlphaSync Admin Panel</h1>
+                <h1 style={styles.title}>PaperTrade Admin Panel</h1>
 
                 {!user ? (
                     <>

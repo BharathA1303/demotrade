@@ -10,7 +10,7 @@ const QUICK_PROMPTS = [
   'Give me a risk checklist before entry.',
 ];
 
-const WELCOME_MESSAGE = "Hi, I'm Sarah — your AlphaSync mentor. I can help with product navigation, F&O basics, position risk checks, and safe trade steps. Tell me your question or paste your position details.";
+const WELCOME_MESSAGE = "Hi, I'm Sarah — your PaperTrade mentor. I can help with product navigation, F&O basics, position risk checks, and safe trade steps. Tell me your question or paste your position details.";
 
 const toRecentMessages = (items, nextUserText = '') => {
   const next = [...(items || [])];
@@ -372,7 +372,7 @@ const AIMentor = () => {
               </form>
 
               <p className="text-xs text-cyan-100/75 text-center">
-                Powered by AlphaSync Mentor AI
+                Powered by PaperTrade Mentor AI
               </p>
             </div>
           </>

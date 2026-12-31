@@ -1,5 +1,5 @@
 /**
- * Firebase client configuration for AlphaSync.
+ * Firebase client configuration for PaperTrade.
  *
  * Supply the Firebase web app configuration at build time.
  */

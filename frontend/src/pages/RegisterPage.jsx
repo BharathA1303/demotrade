@@ -268,7 +268,7 @@ function RegisterAnimation() {
 export default function RegisterPage() {
   usePageMeta(
     "Create Free Account — Start Paper Trading Today",
-    "Register for AlphaSync — India's best paper trading platform. Get ₹10 lakh virtual capital instantly. No KYC, no broker account needed."
+    "Register for PaperTrade — India's best paper trading platform. Get ₹10 lakh virtual capital instantly. No KYC, no broker account needed."
   );
   const [formData, setFormData] = useState({
     email: "",
@@ -329,7 +329,7 @@ export default function RegisterPage() {
     try {
       const result = await loginWithGoogle("register");
       if (result.isNew) {
-        toast.success("Welcome to AlphaSync!");
+        toast.success("Welcome to PaperTrade!");
       } else {
         toast.success("Welcome back!");
       }
@@ -389,7 +389,7 @@ export default function RegisterPage() {
           <a href="https://www.alphasync.app/">
             <img
               src="/logo.svg"
-              alt="AlphaSync"
+              alt="PaperTrade"
               className="h-12 object-contain"
               style={{ filter: 'none' }}
             />

@@ -1,4 +1,4 @@
-/* AlphaSync Responsive Architecture — public API */
+/* PaperTrade Responsive Architecture — public API */
 
 export { ResponsiveProvider, useResponsiveContext, useResponsiveContextSafe } from './providers/ResponsiveProvider';
 export { useResponsive } from './hooks/useResponsive';

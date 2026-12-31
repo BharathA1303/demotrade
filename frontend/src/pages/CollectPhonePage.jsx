@@ -8,7 +8,7 @@ function isValidIndianMobile(value) {
 }
 
 export default function CollectPhonePage() {
-    usePageMeta('Add Mobile Number | AlphaSync', 'Add your mobile number to continue to your account status.');
+    usePageMeta('Add Mobile Number', 'Add your mobile number to continue to your account status.');
 
     const navigate = useNavigate();
     const user = useAuthStore((s) => s.user);

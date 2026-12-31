@@ -1,7 +1,7 @@
 /* Broker-style options chain — site theme, scoped to .option-chain-broker */
 
 /*
- * NOTE: AlphaSync applies the `.dark` class to the AppShell wrapper <div>,
+ * NOTE: PaperTrade applies the `.dark` class to the AppShell wrapper <div>,
  * NOT to <html>. So `html:not(.dark)` always matches, which would force dark
  * text (#0f172a) on every element — invisible on dark backgrounds.
  *

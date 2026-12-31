@@ -179,7 +179,7 @@ export default function Sidebar({ collapsed, onToggle }) {
   const user = useAuthStore((s) => s.user); // reactive — updates instantly on photo change
   const { theme } = useTheme();
   const navigate = useNavigate();
-  const collapsedLogoSrc = theme === "dark" ? "/white-logo.png" : "/dark-logo.png";
+  const collapsedLogoSrc = theme === "dark" ? "/mark-light.svg" : "/mark-dark.svg";
 
   const closeMobileDrawer = () => {
     if (typeof window !== 'undefined' && window.innerWidth < 1024 && !collapsed) {
@@ -240,11 +240,11 @@ export default function Sidebar({ collapsed, onToggle }) {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center justify-center w-full flex-1 min-h-0"
-                title="AlphaSync"
+                title="PaperTrade"
               >
                 <img
                   src={collapsedLogoSrc}
-                  alt="AlphaSync"
+                  alt="PaperTrade"
                   draggable={false}
                   className="h-12 w-12 max-w-[52px] max-h-[52px] object-contain flex-shrink-0"
                 />
@@ -271,7 +271,7 @@ export default function Sidebar({ collapsed, onToggle }) {
                 >
                   <img
                     src="/logo.svg"
-                    alt="AlphaSync"
+                    alt="PaperTrade"
                     className="h-12 max-w-[170px] object-contain object-left transition-all duration-300 logo-light-adapt"
                   />
                 </a>

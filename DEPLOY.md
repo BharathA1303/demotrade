@@ -101,12 +101,21 @@ TWILIO_AUTH_TOKEN=
 TWILIO_PHONE_NUMBER=
 GROK_API_KEY=
 GROQ_API_KEY=
+GROQ_MODEL=openai/gpt-oss-120b
 XAI_API_KEY=
 # GROK_API is a legacy alias.
 # CORS_ORIGINS='["https://trade.example.com"]'
 # ZEBU_REDIRECT_URI=https://trade.example.com/broker/callback
 # ALICE_BLUE_REDIRECT_URI=https://trade.example.com/broker/callback
 ```
+
+After editing GROQ_MODEL on the VM, run this from /opt/demotrade to apply it without a rebuild.
+
+```bash
+docker compose --env-file .env --env-file .release -p brokerdemo -f docker-compose.demo.yml up -d --no-deps --no-build --pull never --force-recreate --wait --wait-timeout 300 demo-backend
+```
+
+The root .env is private. A local reference copy is independent of the VM and must never be committed. The mentor status endpoint confirms configuration only. Test a chat to verify provider access.
 
 CORS defaults to PUBLIC_ORIGIN alone. Both callback defaults are `https://papertrade.ddns.net/broker/callback`. Register exact callback URLs with each provider. Keep the hostname consistent in the workflow, activation script, certificate hook, Compose and Nginx. Server-only Nginx edits are overwritten.
 

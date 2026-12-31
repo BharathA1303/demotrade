@@ -23,12 +23,15 @@ export default function PlaneScene() {
     const flight = useRef(null);
 
     useEffect(() => {
-        const mm = gsap.matchMedia(ref);
+        // Hold the element itself: React clears ref.current before this effect is cleaned up,
+        // and GSAP still calls back into the animation while reverting it.
+        const scene = ref.current;
+        const mm = gsap.matchMedia(scene);
 
         mm.add(`${MOTION_OK} and (min-width: 1024px)`, () => {
             // Place the plane from the ribbon's own path, so the two can never come apart.
-            const ribbon = ref.current.querySelector('.pt-ribbon');
-            const plane = ref.current.querySelector('.pt-plane');
+            const ribbon = scene.querySelector('.pt-ribbon');
+            const plane = scene.querySelector('.pt-plane');
             const rest = plane.getAttribute('transform');
             const length = ribbon.getTotalLength();
             const pose = { progress: 0 };
@@ -39,7 +42,7 @@ export default function PlaneScene() {
                 const b = ribbon.getPointAtLength(Math.min(length, at + 2));
                 const angle = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
                 plane.setAttribute('transform', `translate(${p.x.toFixed(2)} ${p.y.toFixed(2)}) rotate(${angle.toFixed(2)}) scale(${(0.45 + 0.55 * pose.progress).toFixed(3)})`);
-                ref.current.style.setProperty('--trail', 1 - pose.progress);
+                scene.style.setProperty('--trail', 1 - pose.progress);
             };
             place();
             flight.current = gsap.fromTo(pose, { progress: 0 }, { progress: 1, duration: 2.4, ease: 'power2.inOut', delay: 0.35, onUpdate: place });
@@ -47,7 +50,7 @@ export default function PlaneScene() {
             return () => {
                 flight.current = null;
                 plane.setAttribute('transform', rest);
-                ref.current?.style.removeProperty('--trail');
+                scene.style.removeProperty('--trail');
             };
         });
 

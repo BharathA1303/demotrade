@@ -219,66 +219,66 @@ export default function Sidebar({ collapsed, onToggle }) {
           className={cn(
             "relative flex-shrink-0 transition-all duration-300",
             collapsed
-              ? "h-[80px] px-1.5 pt-2 pb-2 flex flex-col items-center gap-1"
-              : "h-[72px] px-4 py-1.5",
+              ? "px-1.5 pt-3 pb-2 flex flex-col items-center gap-1.5"
+              : "h-[72px] pl-5 pr-2 flex items-center justify-between gap-2",
           )}
         >
           {collapsed ? (
             <>
-              <button
-                type="button"
-                onClick={onToggle}
-                aria-label="Expand sidebar"
-                title="Expand sidebar"
-                className="p-2 rounded-lg text-gray-400 hover:text-heading hover:bg-overlay/5 transition-all duration-300"
-              >
-                <Menu className="w-4.5 h-4.5" />
-              </button>
-
               <a
                 href="https://www.alphasync.app/"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center justify-center w-full flex-1 min-h-0"
+                className="flex items-center justify-center"
                 title="PaperTrade"
               >
                 <img
                   src="/papertrade-mark.webp"
                   alt="PaperTrade"
+                  width={38}
+                  height={38}
                   draggable={false}
-                  className="h-12 w-12 max-w-[52px] max-h-[52px] object-contain flex-shrink-0"
+                  className="w-[38px] h-[38px] object-contain"
                 />
               </a>
+              <button
+                type="button"
+                onClick={onToggle}
+                aria-label="Expand sidebar"
+                title="Expand sidebar"
+                className="p-2 rounded-lg text-gray-400 hover:text-heading hover:bg-overlay/5 transition-colors duration-200"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
             </>
           ) : (
             <>
+              <a
+                href="https://www.alphasync.app/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block flex-shrink-0"
+              >
+                <img
+                  src={logoSrc}
+                  alt="PaperTrade"
+                  width={163}
+                  height={38}
+                  draggable={false}
+                  className="w-[163px] max-w-none h-[38px] object-contain object-left"
+                />
+              </a>
               <button
                 type="button"
                 onClick={onToggle}
                 aria-label="Collapse sidebar"
                 title="Collapse sidebar"
-                className="absolute right-2 top-2 p-2 rounded-lg text-gray-400 hover:text-heading hover:bg-overlay/5 transition-all duration-300"
+                className="flex-shrink-0 p-2 rounded-lg text-gray-400 hover:text-heading hover:bg-overlay/5 transition-colors duration-200"
               >
-                <ChevronLeft className="w-4.5 h-4.5" />
+                <ChevronLeft className="w-5 h-5" />
               </button>
-
-              <div className="flex items-center w-full h-full justify-start pr-10">
-                <a
-                  href="https://www.alphasync.app/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="block min-w-0 flex-1"
-                >
-                  <img
-                    src={logoSrc}
-                    alt="PaperTrade"
-                    className="h-12 max-w-[170px] object-contain object-left transition-all duration-300"
-                  />
-                </a>
-              </div>
             </>
           )}
-          {/* Tagline — only visible when collapsed (expanded version is inline with logo) */}
         </div>
 
         {/* ── Divider ── */}

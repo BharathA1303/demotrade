@@ -120,7 +120,7 @@ export default function LoginPage() {
       gsap.set(".pt-line > span", { yPercent: 120, rotation: 5, transformOrigin: "0% 100%" });
       gsap.set(".pt-squiggle path", { strokeDashoffset: 1 });
       gsap.from(".pt-sub", { autoAlpha: 0, y: 16, duration: 0.6, ease: "power3.out", delay: 0.7 });
-    }, shellRef);
+    }, shellRef.current);
 
     // Wait briefly for the display font so the headline doesn't swap mid-animation.
     Promise.race([

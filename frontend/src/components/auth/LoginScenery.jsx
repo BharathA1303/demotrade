@@ -9,7 +9,8 @@ export function PeekingCoin({ shy }) {
     const ref = useRef(null);
 
     useEffect(() => {
-        const mm = gsap.matchMedia(ref);
+        const coin = ref.current; // React clears the ref before cleanup runs
+        const mm = gsap.matchMedia(coin);
         mm.add(MOTION_OK, () => {
             gsap.from('.pt-coin-body', { yPercent: 75, duration: 0.9, ease: 'back.out(1.7)', delay: 0.75 });
         });
@@ -17,7 +18,7 @@ export function PeekingCoin({ shy }) {
             const x = gsap.quickTo('.pt-pupil', 'x', { duration: 0.35, ease: 'power2' });
             const y = gsap.quickTo('.pt-pupil', 'y', { duration: 0.35, ease: 'power2' });
             const look = (e) => {
-                const box = ref.current.getBoundingClientRect();
+                const box = coin.getBoundingClientRect();
                 const dx = e.clientX - (box.left + box.width / 2);
                 const dy = e.clientY - (box.top + box.height / 2);
                 const d = Math.hypot(dx, dy) || 1;

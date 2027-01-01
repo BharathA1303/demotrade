@@ -1,338 +1,56 @@
-import { useState, useEffect } from "react";
+// BrokerSelectPage.jsx — first-run step: choose a broker and connect it for live prices
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
+import { gsap } from "gsap";
 import toast from "react-hot-toast";
+import { ArrowRight, Check, Loader2, LogOut, ShieldCheck } from "lucide-react";
 import { useBrokerStore } from "../stores/useBrokerStore";
 import { useAuthStore } from "../stores/useAuthStore";
-import { ArrowRight, ShieldCheck, Check, LogOut, Lock, Zap, RefreshCw } from "lucide-react";
+import usePageMeta from "../hooks/usePageMeta";
 import { BROKERS } from "../components/broker/brokerMeta";
 import AddBrokerAccountModal from "../components/broker/AddBrokerAccountModal";
 import BrokerLogo from "../components/broker/BrokerLogo";
+import PlugScene from "../components/broker/PlugScene";
+import { PaperWaves } from "../components/auth/LoginScenery";
+import "../styles/login.css";
+import "../styles/broker-select.css";
 
-/* ═══════════════════════════════════════════════════════════════
-   STYLES — bp-* namespace, self-contained
-   ═══════════════════════════════════════════════════════════════ */
-const BP_STYLES = `
-  .bp-shell *, .bp-shell *::before, .bp-shell *::after { box-sizing: border-box; }
+const READY = BROKERS.filter((b) => b.active);
+const SOON = BROKERS.filter((b) => !b.active);
 
-  .bp-shell {
-    --accent:    #00B67A;
-    --accent-dk: #009B68;
-    --green-lt:  #6EE7B7;
-    --f-sans:    'Inter', -apple-system, system-ui, sans-serif;
-    --f-display: 'Manrope', 'Inter', system-ui, sans-serif;
-    --ease: all 0.2s cubic-bezier(0.4,0,0.2,1);
-
-    display: grid;
-    grid-template-columns: 45fr 55fr;
-    height: 100vh;
-    height: 100dvh;
-    overflow: hidden;
-    font-family: var(--f-sans);
-    -webkit-font-smoothing: antialiased;
-  }
-
-  /* ── LEFT PANEL ──────────────────────────────────────────────── */
-  .bp-left {
-    background: linear-gradient(155deg, #060D1A 0%, #08152A 52%, #0A1B32 100%);
-    display: flex;
-    flex-direction: column;
-    padding: 2.5rem 3rem;
-    position: relative;
-    overflow: hidden;
-  }
-
-  /* ambient glow orbs */
-  .bp-left::before {
-    content: '';
-    position: absolute;
-    width: 480px; height: 480px;
-    border-radius: 50%;
-    background: radial-gradient(circle, rgba(0,182,122,0.10) 0%, transparent 65%);
-    top: -140px; right: -100px;
-    pointer-events: none;
-  }
-  .bp-left::after {
-    content: '';
-    position: absolute;
-    width: 360px; height: 360px;
-    border-radius: 50%;
-    background: radial-gradient(circle, rgba(0,155,185,0.07) 0%, transparent 65%);
-    bottom: -100px; left: -80px;
-    pointer-events: none;
-    animation: bpGlow 9s ease-in-out infinite;
-  }
-  @keyframes bpGlow { 0%,100%{transform:scale(1);opacity:.7} 50%{transform:scale(1.08);opacity:1} }
-
-  /* Logo */
-  .bp-logo {
-    display: flex; align-items: center; gap: 1rem;
-    flex-shrink: 0; position: relative; z-index: 2;
-    margin-bottom: 2.75rem;
-  }
-  .bp-logo-img { height: 60px; width: auto; object-fit: contain; }
-
-  /* Hero */
-  .bp-hero {
-    position: relative; z-index: 2;
-    margin-bottom: 2rem;
-  }
-  .bp-hero h1 {
-    font-size: clamp(1.75rem, 2.8vw, 2.4rem);
-    line-height: 1.2; font-weight: 800;
-    font-family: var(--f-display);
-    color: #FFFFFF; margin: 0 0 .875rem;
-    letter-spacing: -.02em;
-  }
-  .bp-hero h1 span { color: #00B67A; }
-  .bp-hero p {
-    font-size: .925rem; color: rgba(255,255,255,0.65);
-    line-height: 1.7; max-width: 380px; margin: 0;
-  }
-
-  /* Feature rows */
-  .bp-feats {
-    display: flex; flex-direction: column; gap: .625rem;
-    position: relative; z-index: 2;
-    flex: 1;
-  }
-  .bp-feat {
-    display: flex; align-items: center; gap: .875rem;
-    background: rgba(255,255,255,0.04);
-    border: 1px solid rgba(255,255,255,0.09);
-    border-radius: 14px;
-    padding: .875rem 1rem;
-  }
-  .bp-feat-icon {
-    width: 42px; height: 42px; flex-shrink: 0;
-    border-radius: 11px;
-    background: rgba(0,182,122,0.14);
-    border: 1px solid rgba(0,182,122,0.22);
-    display: flex; align-items: center; justify-content: center;
-    color: var(--green-lt);
-  }
-  .bp-feat-txt { line-height: 1.4; }
-  .bp-feat-txt strong {
-    display: block; color: #FFFFFF;
-    font-size: .9rem; font-weight: 600; margin-bottom: .2rem;
-  }
-  .bp-feat-txt span { font-size: .82rem; color: rgba(255,255,255,0.55); }
-
-  /* Security card at bottom */
-  .bp-safe {
-    position: relative; z-index: 2;
-    margin-top: 1.75rem;
-    background: rgba(0,182,122,0.07);
-    border: 1px solid rgba(0,182,122,0.2);
-    border-radius: 14px;
-    padding: .875rem 1.125rem;
-    display: flex; align-items: center; gap: .75rem;
-    flex-shrink: 0;
-  }
-  .bp-safe-icon {
-    width: 36px; height: 36px; flex-shrink: 0;
-    border-radius: 10px;
-    background: rgba(0,182,122,0.15);
-    display: flex; align-items: center; justify-content: center;
-    color: #00B67A;
-  }
-  .bp-safe-title { font-size: .85rem; font-weight: 600; color: #00B67A; }
-  .bp-safe-sub   { font-size: .78rem; color: rgba(255,255,255,0.45); margin-top: .15rem; }
-
-  /* ── RIGHT PANEL ─────────────────────────────────────────────── */
-  .bp-right {
-    background: #F8FAFC;
-    display: flex;
-    flex-direction: column;
-    position: relative;
-    overflow: hidden;
-  }
-
-  /* Sign out */
-  .bp-signout {
-    position: absolute; top: 2rem; right: 2.5rem;
-    display: flex; align-items: center; gap: .4rem;
-    font-size: .875rem; font-weight: 500; color: #64748B;
-    background: none; border: none; cursor: pointer;
-    font-family: var(--f-sans); transition: color .18s;
-    z-index: 10;
-  }
-  .bp-signout:hover { color: #0F172A; }
-
-  /* Content area — centered */
-  .bp-content {
-    flex: 1; display: flex; flex-direction: column;
-    justify-content: center;
-    padding: 5.5rem 3.5rem 2.5rem;
-    max-width: 640px; margin: 0 auto; width: 100%;
-  }
-
-  .bp-content h2 {
-    font-size: 1.625rem; font-weight: 700;
-    font-family: var(--f-display); color: #0F172A;
-    letter-spacing: -.02em; margin: 0 0 .375rem;
-  }
-  .bp-content > p {
-    font-size: .925rem; color: #64748B;
-    line-height: 1.6; margin: 0 0 1.75rem;
-  }
-
-  /* Broker grid */
-  .bp-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: .875rem;
-    margin-bottom: 1.5rem;
-  }
-
-  /* Broker card */
-  .bp-card {
-    height: 130px;
-    border-radius: 16px;
-    border: 1.5px solid #E2E8F0;
-    background: #FFFFFF;
-    display: flex; flex-direction: column;
-    align-items: center; justify-content: center;
-    cursor: pointer; gap: .6rem;
-    transition: var(--ease);
-    position: relative;
-    padding: .75rem .5rem .875rem;
-  }
-  .bp-card:hover:not(.bp-card--soon) {
-    border-color: rgba(0,182,122,0.35);
-    transform: translateY(-2px);
-    box-shadow: 0 8px 24px rgba(0,182,122,0.08);
-  }
-  .bp-card--selected {
-    border-color: #00B67A;
-    background: rgba(0,182,122,0.04);
-    box-shadow: 0 0 0 3px rgba(0,182,122,0.12);
-  }
-  .bp-card--soon { opacity: .6; cursor: default; }
-  .bp-card-name {
-    font-size: .78rem; font-weight: 600;
-    color: #334155; text-align: center; line-height: 1.25;
-  }
-  .bp-card--selected .bp-card-name { color: #009B68; }
-
-  /* check badge */
-  .bp-card-check {
-    position: absolute; top: 8px; right: 8px;
-    width: 20px; height: 20px;
-    border-radius: 50%;
-    background: #00B67A;
-    display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 2px 8px rgba(0,182,122,0.35);
-  }
-
-  /* SOON badge */
-  .bp-card-soon {
-    position: absolute; top: 8px; right: 8px;
-    font-size: .6rem; font-weight: 700; letter-spacing: .06em;
-    color: #94A3B8;
-    background: #F1F5F9;
-    border: 1px solid #E2E8F0;
-    padding: 2px 6px; border-radius: 5px;
-  }
-
-  /* Continue button */
-  .bp-btn {
-    width: 100%; height: 52px;
-    border-radius: 12px;
-    font-size: .975rem; font-weight: 600;
-    font-family: var(--f-sans);
-    display: flex; align-items: center; justify-content: center; gap: .5rem;
-    transition: var(--ease); cursor: pointer; letter-spacing: .01em;
-  }
-  .bp-btn--idle {
-    background: #F8FAFC;
-    color: #94A3B8;
-    border: 1.5px solid #E2E8F0;
-    cursor: not-allowed;
-  }
-  .bp-btn--active {
-    background: linear-gradient(90deg, #00B67A 0%, #009E6A 100%);
-    color: #FFFFFF; border: none;
-    box-shadow: 0 8px 24px rgba(0,182,122,0.22);
-  }
-  .bp-btn--active:hover { transform: translateY(-1px); box-shadow: 0 12px 30px rgba(0,182,122,0.32); }
-  .bp-btn--loading {
-    background: linear-gradient(90deg, #00B67A 0%, #009E6A 100%);
-    color: #FFFFFF; border: none; cursor: wait;
-    box-shadow: 0 8px 24px rgba(0,182,122,0.22);
-  }
-
-  /* Security footer */
-  .bp-security {
-    display: flex; align-items: center; justify-content: center; gap: .4rem;
-    margin-top: .875rem;
-    font-size: .8rem; color: #94A3B8;
-  }
-
-  /* Spinner */
-  .bp-spinner {
-    width: 16px; height: 16px;
-    border: 2px solid rgba(255,255,255,0.35);
-    border-top-color: #fff;
-    border-radius: 50%;
-    animation: bpSpin .7s linear infinite;
-  }
-  @keyframes bpSpin { to { transform: rotate(360deg); } }
-
-  /* ── RESPONSIVE ──────────────────────────────────────────────── */
-  @media (max-width: 900px) {
-    .bp-shell   { grid-template-columns: 1fr; }
-    .bp-left    { display: none; }
-    .bp-right   { height: 100dvh; }
-    .bp-signout { top: 1.25rem; right: 1.5rem; }
-    .bp-content { padding: 4rem 1.5rem 2rem; max-width: 100%; }
-    .bp-grid    { gap: .625rem; }
-    .bp-card    { height: 110px; }
-  }
-
-  @media (max-width: 480px) {
-    .bp-content { padding: 3.5rem 1.25rem 2rem; }
-    .bp-grid    { gap: .5rem; }
-    .bp-card    { height: 100px; border-radius: 12px; }
-    .bp-content h2 { font-size: 1.375rem; }
-  }
-`;
-
-/* ═══════════════════════════════════════════════════════════════
-   BrokerCard component
-   ═══════════════════════════════════════════════════════════════ */
-function BrokerCard({ broker, selected, onSelect }) {
-  const isSelected = selected === broker.id;
+/** Broker tiles that behave as one radio group: Tab enters it, arrow keys move the choice. */
+function BrokerTiles({ selected, onSelect }) {
+  const onKeyDown = (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const tiles = [...e.currentTarget.querySelectorAll("[role=radio]")];
+    const next = (tiles.indexOf(document.activeElement) + step + tiles.length) % tiles.length;
+    tiles[next].focus();
+    onSelect(READY[next].id);
+  };
   return (
-    <div
-      className={[
-        "bp-card",
-        isSelected ? "bp-card--selected" : "",
-        !broker.active ? "bp-card--soon" : "",
-      ].join(" ")}
-      onClick={() => broker.active && onSelect(broker.id)}
-      role="button"
-      tabIndex={broker.active ? 0 : -1}
-      onKeyDown={(e) => e.key === "Enter" && broker.active && onSelect(broker.id)}
-    >
-      {isSelected && (
-        <div className="bp-card-check">
-          <Check style={{ width: 11, height: 11, color: "#fff", strokeWidth: 3 }} />
+    <div className="bs-tiles" role="radiogroup" aria-label="Choose your broker" onKeyDown={onKeyDown}>
+      {READY.map((broker, i) => (
+        <div key={broker.id} className="bs-rise">
+          <button type="button" role="radio" className="bs-tile"
+                  aria-checked={selected === broker.id}
+                  tabIndex={selected ? (selected === broker.id ? 0 : -1) : i === 0 ? 0 : -1}
+                  onClick={() => onSelect(broker.id)}>
+            <BrokerLogo broker={broker} size="lg" />
+            <span className="bs-tile-name">{broker.name}</span>
+            <span className="bs-tick"><Check size={15} strokeWidth={4} /></span>
+          </button>
         </div>
-      )}
-      {!broker.active && <span className="bp-card-soon">SOON</span>}
-
-      <BrokerLogo broker={broker} size="lg" />
-      <span className="bp-card-name">{broker.name}</span>
+      ))}
     </div>
   );
 }
 
-
-/* ═══════════════════════════════════════════════════════════════
-   Main page
-   ═══════════════════════════════════════════════════════════════ */
 export default function BrokerSelectPage() {
+  usePageMeta("Connect your broker");
   const navigate = useNavigate();
+  const shellRef = useRef(null);
   const logout = useAuthStore((s) => s.logout);
   const [selectedBroker, setSelectedBroker] = useState(null);
   const [addBrokerModal, setAddBrokerModal] = useState(null);
@@ -451,183 +169,90 @@ export default function BrokerSelectPage() {
     setTimeout(() => navigate("/dashboard"), 400);
   };
 
-  /* ── derive button class ── */
-  const btnClass = brokerLoading
-    ? "bp-btn bp-btn--loading"
-    : selectedBroker
-    ? "bp-btn bp-btn--active"
-    : "bp-btn bp-btn--idle";
+  useLayoutEffect(() => {
+    if (!window.matchMedia("(prefers-reduced-motion: no-preference)").matches) return undefined;
+    const ctx = gsap.context(() => {
+      gsap.from(".bs-line > span", { yPercent: 115, duration: 0.8, ease: "power4.out", stagger: 0.09 });
+      gsap.from(".bs-rise", { y: 26, autoAlpha: 0, duration: 0.6, ease: "power3.out", stagger: 0.07, delay: 0.25, clearProps: "all" });
+    }, shellRef.current);
+    return () => ctx.revert();
+  }, []);
+
+  const chosen = READY.find((b) => b.id === selectedBroker) || null;
 
   return (
-    <div
-      className="bp-shell"
-      style={{ opacity: isTransitioning ? 0 : 1, transition: "opacity .4s ease" }}
-    >
-      <style dangerouslySetInnerHTML={{ __html: BP_STYLES }} />
+    <div ref={shellRef} className={`bs-shell${isTransitioning ? " is-leaving" : ""}`}>
+      <PaperWaves />
 
-      {/* ══════════════════════════════════════════════
-          LEFT — dark navy branding panel
-          ══════════════════════════════════════════════ */}
-      <div className="bp-left">
+      <header className="bs-top">
+        <img src="/papertrade-logo.webp" alt="PaperTrade" width="250" height="58" />
+        <button type="button" className="bs-signout" onClick={handleSignOut}>
+          <LogOut size={17} /> Sign out
+        </button>
+      </header>
 
-        {/* Logo */}
-        <div className="bp-logo">
-          <img src="/papertrade-logo-on-dark.webp" alt="PaperTrade" className="bp-logo-img" />
-        </div>
-
-        {/* Hero copy */}
-        <div className="bp-hero">
+      <div className="bs-stage">
+        <div className="bs-copy">
           <h1>
-            Connect your broker.<br />
-            <span>Trade with live data.</span>
+            <span className="bs-line"><span>Plug in</span></span>{" "}
+            <span className="bs-line"><span>your broker.</span></span>
           </h1>
-          <p>
-            Link your real broker account once for live NSE &amp; BSE prices.
-            All trades on PaperTrade stay simulated — your credentials are encrypted and never shared.
+          <p className="bs-rise">
+            Get live NSE and BSE prices from your own broker account. Every trade you place here stays practice.
           </p>
         </div>
 
-        {/* Feature rows */}
-        <div className="bp-feats">
-          <div className="bp-feat">
-            <div className="bp-feat-icon">
-              <ShieldCheck style={{ width: 20, height: 20 }} />
-            </div>
-            <div className="bp-feat-txt">
-              <strong>One-time setup</strong>
-              <span>Log in once — session saved for the trading day</span>
-            </div>
+        <PlugScene broker={chosen} busy={brokerLoading || isTransitioning} />
+
+        <div className="bs-pick">
+          <BrokerTiles selected={selectedBroker} onSelect={setSelectedBroker} />
+
+          <div className="bs-soon bs-rise">
+            <b>Coming soon</b>
+            <ul>{SOON.map((b) => <li key={b.id}>{b.name}</li>)}</ul>
           </div>
 
-          <div className="bp-feat">
-            <div className="bp-feat-icon">
-              <Zap style={{ width: 20, height: 20 }} />
-            </div>
-            <div className="bp-feat-txt">
-              <strong>Live market data</strong>
-              <span>Real-time prices from your connected broker</span>
-            </div>
+          <div className="bs-rise">
+            <button type="button" className="bs-go" onClick={handleContinue}
+                    disabled={!chosen || brokerLoading} aria-busy={brokerLoading}>
+              {brokerLoading ? (
+                <><Loader2 size={20} className="bs-spin" /> Connecting…</>
+              ) : chosen ? (
+                <>Continue with {chosen.name} <ArrowRight size={20} strokeWidth={2.6} /></>
+              ) : (
+                "Select a broker to continue"
+              )}
+            </button>
           </div>
 
-          <div className="bp-feat">
-            <div className="bp-feat-icon">
-              <RefreshCw style={{ width: 19, height: 19 }} />
-            </div>
-            <div className="bp-feat-txt">
-              <strong>Daily refresh</strong>
-              <span>Use Refresh to reconnect without re-entering API keys</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Security card */}
-        <div className="bp-safe">
-          <div className="bp-safe-icon">
-            <ShieldCheck style={{ width: 18, height: 18 }} />
-          </div>
-          <div>
-            <div className="bp-safe-title">Your data is safe with us</div>
-            <div className="bp-safe-sub">Credentials encrypted · Never stored in plaintext</div>
-          </div>
-        </div>
-
-      </div>
-
-      {/* ══════════════════════════════════════════════
-          RIGHT — white panel with broker selection
-          ══════════════════════════════════════════════ */}
-      <div className="bp-right">
-
-        {/* Sign out — absolute top-right */}
-        <button className="bp-signout" onClick={handleSignOut}>
-          <LogOut style={{ width: 15, height: 15 }} />
-          Sign out
-        </button>
-
-        {/* Main content */}
-        <div className="bp-content">
-          <h2>Connect Your Broker</h2>
-          <p>Select a broker to get live market data. All trades stay local and simulated.</p>
-
-          {/* Broker grid */}
-          <div className="bp-grid">
-            {BROKERS.map((broker) => (
-              <BrokerCard
-                key={broker.id}
-                broker={broker}
-                selected={selectedBroker}
-                onSelect={setSelectedBroker}
-              />
-            ))}
-          </div>
-
-          {/* Continue button */}
-          <button
-            onClick={handleContinue}
-            disabled={!selectedBroker || brokerLoading}
-            className={btnClass}
-          >
-            {brokerLoading ? (
+          <div className="bs-note bs-rise">
+            {credentialsConfigured && chosen?.broker ? (
               <>
-                <span className="bp-spinner" />
-                Connecting…
-              </>
-            ) : selectedBroker ? (
-              <>
-                Continue with {BROKERS.find((b) => b.id === selectedBroker)?.name}
-                <ArrowRight style={{ width: 16, height: 16 }} />
+                <span><ShieldCheck size={17} /> Keys saved, encrypted</span>
+                <button type="button" onClick={() => openCredentialsModal(chosen)}
+                        aria-label={`Update saved ${chosen.name} credentials`}>Update</button>
+                <button type="button" className="bs-clear" onClick={handleClearCredentials}
+                        aria-label="Clear saved credentials and start fresh">Start fresh</button>
               </>
             ) : (
-              <>
-                <Lock style={{ width: 15, height: 15 }} />
-                Select a broker to continue
-              </>
+              <span><ShieldCheck size={17} /> Credentials encrypted, never in plain text</span>
             )}
-          </button>
-
-          {/* Security note */}
-          <div className="bp-security">
-            <ShieldCheck style={{ width: 14, height: 14, color: "#10b981" }} />
-            Credentials encrypted · Never stored in plaintext
           </div>
-
-          {/* Credential management buttons */}
-          {credentialsConfigured && selectedBroker && (() => {
-            const brokerDef = BROKERS.find((b) => b.id === selectedBroker);
-            if (!brokerDef || !brokerDef.active || !brokerDef.broker) return null;
-            return (
-              <div style={{ marginTop: "1rem", display: "flex", flexDirection: "column", gap: ".375rem", alignItems: "center" }}>
-                <button
-                  type="button"
-                  onClick={() => openCredentialsModal(brokerDef)}
-                  style={{ fontSize: ".8rem", color: "#64748B", background: "none", border: "none", cursor: "pointer" }}
-                >
-                  Update saved {brokerDef.name} credentials
-                </button>
-                <button
-                  type="button"
-                  onClick={handleClearCredentials}
-                  style={{ fontSize: ".8rem", color: "#F87171", background: "none", border: "none", cursor: "pointer" }}
-                >
-                  Clear saved credentials and start fresh
-                </button>
-              </div>
-            );
-          })()}
         </div>
       </div>
 
-      {/* AddBrokerAccountModal — completely unchanged */}
       {addBrokerModal && (
-        <AddBrokerAccountModal
-          open={true}
-          onClose={() => setAddBrokerModal(null)}
-          broker={addBrokerModal.broker}
-          brokerName={addBrokerModal.brokerName}
-          color={addBrokerModal.color}
-          logoText={addBrokerModal.logoText}
-          onConnected={handleConnected}
-        />
+        <div className="bs-modal">
+          <AddBrokerAccountModal
+            open={true}
+            onClose={() => setAddBrokerModal(null)}
+            broker={addBrokerModal.broker}
+            brokerName={addBrokerModal.brokerName}
+            color={addBrokerModal.color}
+            logoText={addBrokerModal.logoText}
+            onConnected={handleConnected}
+          />
+        </div>
       )}
     </div>
   );

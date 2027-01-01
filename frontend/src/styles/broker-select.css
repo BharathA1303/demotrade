@@ -1,0 +1,197 @@
+/* Broker page: pick a broker, its cable plugs into the sleeping coin. Shares the login page's sky. */
+.bs-shell {
+  --ink: #071f4d;
+  --blue: #0b62e6;
+  --muted: #4a5f85;
+  --line: #c9dcf3;
+  --display: 'Bricolage Grotesque', 'Manrope', system-ui, sans-serif;
+  --body: 'Manrope', system-ui, sans-serif;
+  --gutter: clamp(1.25rem, 5vw, 6.5rem);
+  --waves: clamp(44px, 10vh, 120px);
+
+  position: relative;
+  flex: none;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
+  background: #e4f2ff;
+  color: var(--ink);
+  font-family: var(--body);
+  transition: opacity .4s ease;
+}
+.bs-shell.is-leaving { opacity: 0; }
+.bs-shell :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+.bs-shell .pt-waves { height: var(--waves); }
+
+.bs-top { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; padding: clamp(.75rem, 3vh, 2rem) var(--gutter) 0; }
+.bs-top img { display: block; width: clamp(180px, 15vw, 250px); height: auto; }
+.bs-signout { display: inline-flex; align-items: center; gap: .5rem; height: 42px; padding: 0 1rem; border-radius: 13px; background: #fff; color: var(--ink); font: 700 .9375rem/1 var(--body); transition: background-color .2s, color .2s; }
+.bs-signout:hover { background: var(--ink); color: #fff; }
+
+.bs-stage {
+  position: relative;
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  align-content: center;
+  column-gap: clamp(1rem, 4vw, 5rem);
+  padding: 0 var(--gutter) var(--waves);
+}
+.bs-copy { grid-area: 1 / 1; align-self: end; position: relative; z-index: 1; }
+.bs-pick { grid-area: 2 / 1; align-self: start; position: relative; z-index: 1; max-width: 620px; }
+.bs-scene { grid-area: 1 / 2 / 3 / 3; display: grid; place-items: center; min-width: 0; pointer-events: none; }
+
+.bs-copy h1 { font: 800 min(6.9vw, 12.2vh, 8.25rem)/.94 var(--display); letter-spacing: -.035em; color: var(--ink); white-space: nowrap; }
+.bs-line { display: block; overflow: hidden; padding: .06em .08em .16em 0; margin: -.06em 0 -.16em; }
+.bs-line > span { display: block; width: fit-content; font-weight: 800; }
+.bs-line + .bs-line > span { color: var(--blue); }
+.bs-copy p { margin-top: clamp(.625rem, 2.4vh, 1.5rem); max-width: 33em; font-size: clamp(1rem, 1.2vw, 1.25rem); font-weight: 600; line-height: 1.45; text-wrap: balance; }
+
+/* ── Broker choices ── */
+.bs-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .875rem; margin-top: clamp(.875rem, 3.4vh, 2rem); }
+.bs-tile {
+  position: relative;
+  display: flex; align-items: center; gap: .875rem;
+  width: 100%;
+  padding: clamp(.75rem, 2vh, 1.25rem) 1rem;
+  border: 3px solid #fff; border-radius: 22px;
+  background: #fff;
+  box-shadow: 0 6px 0 rgb(7 31 77 / .12);
+  text-align: left;
+  transition: border-color .2s, transform .14s, box-shadow .14s;
+}
+.bs-tile:hover { border-color: #93c4fb; transform: translateY(-3px); box-shadow: 0 9px 0 rgb(7 31 77 / .12); }
+.bs-tile:active { transform: translateY(6px); box-shadow: 0 0 0 rgb(7 31 77 / .12); }
+.bs-tile[aria-checked='true'] { border-color: var(--blue); box-shadow: 0 6px 0 #063f9b; }
+.bs-tile[aria-checked='true']:active { box-shadow: 0 0 0 #063f9b; }
+.bs-tile-name { min-width: 0; font: 800 clamp(1.0625rem, 1.35vw, 1.3125rem)/1.15 var(--display); letter-spacing: -.015em; }
+.bs-tick { display: grid; place-items: center; flex: none; width: 26px; height: 26px; margin-left: auto; border: 2px solid var(--line); border-radius: 50%; color: transparent; transition: background-color .2s, border-color .2s, color .2s; }
+[aria-checked='true'] > .bs-tick { border-color: var(--blue); background: var(--blue); color: #fff; }
+
+.bs-soon { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .875rem; margin-top: clamp(1rem, 2.6vh, 1.5rem); font-size: .9375rem; color: var(--muted); }
+.bs-soon b { font-weight: 800; color: var(--ink); }
+.bs-soon li { font-weight: 600; }
+.bs-soon ul { display: contents; }
+
+/* ── Continue ── */
+.bs-go {
+  display: flex; align-items: center; justify-content: center; gap: .625rem;
+  width: 100%; height: clamp(50px, 8vh, 60px);
+  margin-top: clamp(.875rem, 2.6vh, 1.5rem);
+  border-radius: 17px;
+  background: var(--blue); color: #fff;
+  font: 800 1.125rem/1 var(--body);
+  box-shadow: 0 5px 0 #063f9b;
+  transition: background-color .25s, color .25s, transform .12s, box-shadow .12s;
+}
+.bs-go svg { transition: transform .35s cubic-bezier(.34, 1.56, .64, 1); }
+.bs-go:hover { background: #0855cb; }
+.bs-go:hover svg { transform: translateX(5px); }
+.bs-go:active { transform: translateY(5px); box-shadow: 0 0 0 #063f9b; }
+.bs-go:disabled { background: #c6dffb; color: #33507f; box-shadow: none; transform: none; cursor: not-allowed; }
+.bs-go:disabled svg { transform: none; }
+.bs-go[aria-busy='true'] { background: #3f7fdc; color: #fff; cursor: progress; }
+.bs-spin { animation: bs-spin .8s linear infinite; }
+@keyframes bs-spin { to { rotate: 360deg; } }
+
+.bs-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 .875rem; min-height: 2.25rem; margin-top: .625rem; font-size: .875rem; color: var(--muted); }
+.bs-note > span { display: inline-flex; align-items: center; gap: .375rem; font-weight: 600; }
+.bs-note svg { color: #0c8f79; }
+.bs-note button { padding: .5rem .125rem; font: 700 .875rem/1.2 var(--body); color: var(--blue); text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: text-decoration-color .2s; }
+.bs-note button:hover { text-decoration-color: currentColor; }
+.bs-note .bs-clear { color: #c2321f; }
+
+/* ── Scene ── */
+.bs-scene svg { width: min(100%, 78vh); height: auto; overflow: visible; }
+.bs-halo { fill: #d3e9ff; transform-origin: 390px 240px; transform: scale(.82); transition: fill .5s, transform .8s cubic-bezier(.34, 1.56, .64, 1); }
+.bs-halo-near { fill: #bce0ff; transition-delay: .05s; }
+.is-awake .bs-halo { fill: #c9f5ec; transform: none; }
+.is-awake .bs-halo-near { fill: #7debd6; }
+.bs-cable path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.bs-cable-phone { display: none; }
+.bs-flow { stroke-dasharray: 2 46; opacity: 0; transition: opacity .3s; }
+.is-awake .bs-flow { opacity: 1; }
+.is-busy .bs-flow { animation: bs-flow .45s linear infinite; }
+@keyframes bs-flow { to { stroke-dashoffset: -48; } }
+
+.bs-breathe { transform-origin: 390px 392px; animation: bs-breathe 2.6s ease-in-out infinite alternate; }
+.is-awake .bs-breathe { animation: none; }
+@keyframes bs-breathe { to { transform: scale(1.02, .965); } }
+.bs-shut { fill: none; stroke: #071f4d; stroke-width: 8; stroke-linecap: round; }
+.bs-open { opacity: 0; transform: scaleY(.1); transform-origin: 400px 225px; transition: transform .35s cubic-bezier(.34, 1.56, .64, 1), opacity .05s; }
+.is-awake .bs-open { opacity: 1; transform: none; }
+.is-awake .bs-shut { opacity: 0; }
+.bs-led { fill: #4a5f85; transition: fill .2s; }
+.is-awake .bs-led { fill: #7debd6; }
+.bs-z { fill: none; stroke: var(--blue); stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; animation: bs-z 2.6s ease-in-out infinite; }
+.bs-z + .bs-z { animation-delay: .5s; }
+@keyframes bs-z { 0%, 100% { opacity: 0; transform: translateY(14px); } 45%, 70% { opacity: 1; transform: none; } }
+.bs-zzz { transition: opacity .2s; }
+.is-awake .bs-zzz { opacity: 0; }
+
+/* ── Tablet and phone: headline, coin, brokers, button, top to bottom ── */
+@media (max-width: 1023px) {
+  .bs-shell { --waves: clamp(28px, 7vh, 90px); }
+  .bs-top { padding-top: max(.75rem, env(safe-area-inset-top)); }
+  .bs-top img { width: 154px; }
+  .bs-signout { height: 40px; padding: 0 .875rem; font-size: .875rem; }
+  .bs-stage { display: flex; flex-direction: column; justify-content: center; width: 100%; max-width: 600px; margin: 0 auto; }
+  .bs-copy { align-self: stretch; margin-top: clamp(.625rem, 2.6vh, 1.75rem); text-align: center; }
+  .bs-copy h1 { font-size: min(9vw, 3.75rem); line-height: 1.05; }
+  .bs-line { display: inline-block; vertical-align: top; padding-right: 0; }
+  .bs-copy p { margin-top: .375rem; font-size: clamp(.9375rem, 3.7vw, 1.125rem); line-height: 1.4; }
+  /* The scene takes whatever height is left and scales the drawing to it. */
+  .bs-scene { flex: 1 0 128px; max-height: 420px; container-type: size; display: block; position: relative; margin: .5rem 0; }
+  .bs-scene svg { position: absolute; left: 50%; top: 50%; width: min(174cqh, 104cqw); translate: -46% -43%; }
+  .bs-zzz { transform: translate(-44px, 24px); }
+  .bs-cable-desk { display: none; }
+  .bs-cable-phone { display: inline; }
+  .bs-pick { width: 100%; max-width: none; align-self: stretch; }
+  .bs-tiles { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: .75rem; margin-top: 0; }
+  .bs-tile { gap: .625rem; padding: .75rem .625rem; border-radius: 20px; }
+  .bs-tile-name { font-size: 1.0625rem; }
+  .bs-tick { position: absolute; top: -10px; right: -6px; border-color: #fff; opacity: 0; transform: scale(.4); transition: opacity .15s, transform .35s cubic-bezier(.34, 1.56, .64, 1); }
+  [aria-checked='true'] > .bs-tick { border-color: #fff; opacity: 1; transform: none; }
+  .bs-soon { justify-content: center; gap: .125rem .75rem; margin-top: 1rem; font-size: .875rem; }
+  .bs-note { margin-top: .5rem; }
+}
+@media (max-width: 419px) {
+  .bs-soon b { flex: 1 0 100%; text-align: center; }
+  .bs-note, .bs-note button { font-size: .8125rem; }
+}
+/* Short phones: the explanation gives its room to the coin. */
+@media (max-width: 1023px) and (max-height: 700px) {
+  .bs-copy p { display: none; }
+  .bs-soon { margin-top: .875rem; }
+  .bs-go { margin-top: .75rem; }
+}
+/* Tall phones have room for the big two-line headline. */
+@media (max-width: 599px) and (min-height: 800px) {
+  .bs-copy h1 { font-size: min(14.5vw, 4.5rem); line-height: .96; }
+  .bs-line { display: block; }
+  .bs-line > span { margin: 0 auto; }
+}
+
+/* ── Credentials window, in this page's colours (the in-app Brokers page keeps its own) ── */
+.bs-modal h2, .bs-modal h3 { font-family: var(--display); font-weight: 800; letter-spacing: -.02em; color: var(--ink); }
+.bs-modal h2 { font-size: 1.5rem; }
+.bs-modal h3 { font-size: 1.0625rem; }
+.bs-modal .bg-black\/50 { background: rgb(7 31 77 / .45); backdrop-filter: none; }
+.bs-modal .max-w-md { border-radius: 26px; }
+.bs-modal .bg-emerald-600, .bs-modal button[style*='linear-gradient'] { background: var(--blue) !important; box-shadow: none !important; }
+.bs-modal .bg-emerald-600:is(button):hover, .bs-modal button[style*='linear-gradient']:hover { background: #0855cb !important; }
+.bs-modal .from-emerald-400 { background: var(--blue); }
+.bs-modal [class*='bg-emerald-50'] { background: #eef6ff; }
+.bs-modal [class*='border-emerald'] { border-color: var(--line); }
+.bs-modal .border-t-emerald-600 { border-top-color: var(--blue); }
+.bs-modal [class*='text-emerald'] { color: var(--blue); }
+.bs-modal .broker-cred-input { min-height: 46px; border-width: 2px; border-color: var(--line); background: #f7fbff; font: 600 1rem/1.3 var(--body); }
+.bs-modal .broker-cred-input:focus { border-color: var(--blue); box-shadow: 0 0 0 4px #cfe4ff; }
+.bs-modal .broker-cred-input::placeholder { color: #5d7299; font-weight: 500; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bs-breathe, .bs-z, .is-busy .bs-flow { animation: none; }
+  .bs-shell *, .bs-shell { transition: none !important; }
+}

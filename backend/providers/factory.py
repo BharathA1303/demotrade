@@ -17,20 +17,17 @@ async def create_provider(broker: str, user_id: str, creds: dict) -> Optional[Ma
     Dispatch to the correct broker provider factory.
 
     creds dict structure:
-        zebu:       { user_id, session_token }
+        zebu:       { user_id (uid), broker_user_id (actid), session_token, renew_token }
         aliceblue:  { user_id, session_token }  (access_token stored as session_token)
         zerodha:    { api_key, access_token }
     """
     broker = (broker or "").lower().strip()
     if broker == "zebu":
-        # ZebuProvider's user_id is sent as `uid`/`actid` in the live Zebu
-        # WebSocket auth payload — it must be the broker's own client ID,
-        # not AlphaSync's internal UUID (creds.get("user_id") is the broker
-        # uid per BrokerSessionManager._load_credentials).
         return await create_zebu_provider(
-            creds.get("user_id", user_id),
-            creds.get("session_token", ""),
-            api_key=creds.get("api_key", ""),
+            uid=creds["user_id"],
+            actid=creds["broker_user_id"],
+            access_token=creds["session_token"],
+            renew_token=creds.get("renew_token"),
         )
     if broker == "aliceblue":
         return await create_alice_blue_provider(
@@ -49,25 +46,20 @@ async def create_provider(broker: str, user_id: str, creds: dict) -> Optional[Ma
 
 
 async def create_zebu_provider(
-    user_id: str,
-    session_token: str,
-    api_key: str = "",
+    uid: str, actid: str, access_token: str, renew_token=None
 ) -> MarketProvider:
     from config.settings import settings
     from providers.zebu_provider import ZebuProvider
     from cache.redis_client import get_redis
 
-    redis_cache = await get_redis(settings.REDIS_URL)
-    provider = ZebuProvider(
-        ws_url=settings.ZEBU_WS_URL,
-        api_url=settings.ZEBU_API_URL,
-        user_id=user_id,
-        api_key=api_key or settings.ZEBU_API_SECRET or settings.ZEBU_API_KEY,
-        session_token=session_token,
-        redis_client=redis_cache,
+    return ZebuProvider(
+        user_id=uid,
+        account_id=actid,
+        session_token=access_token,
+        ws_url=settings.ZEBU_OAUTH_WS_URL.strip(),
+        redis_client=await get_redis(settings.REDIS_URL),
+        renew_token=renew_token,
     )
-    logger.info(f"Created ZebuProvider for user {str(user_id)[:8] if user_id else '?'}...")
-    return provider
 
 
 async def create_alice_blue_provider(

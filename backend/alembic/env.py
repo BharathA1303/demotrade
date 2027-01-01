@@ -16,7 +16,7 @@ from database.connection import Base
 
 # Import ALL models so Base.metadata is populated
 from models.user import User, TwoFactorAuth, UserSession  # noqa: F401
-from models.broker import BrokerAccount  # noqa: F401
+from models.broker import BrokerAccount, BrokerOAuthTransaction  # noqa: F401
 from models.order import Order  # noqa: F401
 from models.portfolio import Portfolio, Holding, Transaction  # noqa: F401
 from models.watchlist import Watchlist, WatchlistItem  # noqa: F401

@@ -96,6 +96,7 @@ class ConnectionManager:
         except Exception:
             market_data_worker = None
 
+        requested: list[str] = []
         newly_subscribed: list[str] = []
         for symbol in symbols:
             formatted = market_data._format_symbol(symbol)
@@ -105,6 +106,7 @@ class ConnectionManager:
             self.subscriptions[formatted].add(connection_id)
             if market_data_worker is not None:
                 market_data_worker.add_symbol(formatted)
+            requested.append(formatted)
             if is_new:
                 newly_subscribed.append(formatted)
 
@@ -138,9 +140,33 @@ class ConnectionManager:
             except Exception:
                 pass
             asyncio.ensure_future(self._provider_subscribe(newly_subscribed))
+        if requested:
+            asyncio.ensure_future(self._own_session_subscribe(connection_id, requested))
+
+    def symbols_for_user(self, user_id: str) -> set[str]:
+        """Everything the user's open pages are watching."""
+        connections = self.user_connections.get(str(user_id), set())
+        return {
+            symbol
+            for watched in (self.subscriptions, self.futures_subscriptions)
+            for symbol, subscribers in watched.items()
+            if subscribers & connections
+        }
+
+    async def _own_session_subscribe(self, connection_id: str, symbols: list[str]) -> None:
+        """Add symbols to this user's own feed, even if someone else watches them already."""
+        from services.broker_session import broker_session_manager
+
+        provider = broker_session_manager.get_session(self.connection_users.get(connection_id))
+        if provider is None:
+            return
+        try:
+            await provider.subscribe(symbols)
+        except Exception as e:
+            logger.warning(f"Own feed subscribe failed: {type(e).__name__}")
 
     async def _provider_subscribe(self, symbols: list[str]) -> None:
-        """Forward subscribe to Zebu provider for immediate WS tick delivery."""
+        """Forward subscribe to a shared provider for immediate WS tick delivery."""
         try:
             from services.broker_session import broker_session_manager
             from providers.symbol_mapper import is_commodity_symbol
@@ -154,7 +180,7 @@ class ConnectionManager:
             if provider is not None:
                 await provider.subscribe(symbols)
                 logger.info(f"Provider subscribe forwarded: {symbols[:8]}")
-            else:
+            elif commodity_syms and not broker_session_manager.session_count():
                 logger.warning(
                     f"[MCX SUBSCRIBE BLOCKED] No provider session available. "
                     f"Symbols not subscribed: {commodity_syms[:5]}"
@@ -196,6 +222,7 @@ class ConnectionManager:
                 except Exception:
                     pass
             asyncio.ensure_future(self._provider_subscribe_futures([contract_symbol]))
+        asyncio.ensure_future(self._own_session_subscribe(connection_id, [contract_symbol]))
 
     async def _provider_subscribe_futures(self, contract_symbols: list[str]) -> None:
         """Forward futures contract subscribe to Zebu provider for live ticks."""
@@ -215,7 +242,7 @@ class ConnectionManager:
                 logger.info(
                     f"Futures provider subscribe forwarded: {contract_symbols[:8]}"
                 )
-            else:
+            elif not broker_session_manager.session_count():
                 logger.warning(
                     f"No provider session for futures subscribe: {contract_symbols[:5]}"
                 )

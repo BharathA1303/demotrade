@@ -137,6 +137,17 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Futures contracts load failed: {e}")
 
+    # ── Zebu OAuth configuration ────────────────────────────────────
+    from core.log_redaction import install_callback_redaction
+    from services.zebu_oauth import config_problems
+
+    install_callback_redaction()
+    zebu_problems = config_problems()
+    if zebu_problems:
+        logger.info(f"Zebu sign-in is OFF: {'; '.join(zebu_problems)}")
+    else:
+        logger.info("Zebu sign-in is ON")
+
     # ── Restore broker sessions from DB ─────────────────────────────
     # No global provider. Sessions are per-user, created after OAuth.
     # At startup, restore any previously active sessions.

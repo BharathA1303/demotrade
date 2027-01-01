@@ -13,7 +13,7 @@ from models.order import Order
 from models.portfolio import Portfolio, Holding, Transaction
 from models.watchlist import Watchlist, WatchlistItem
 from models.algo import AlgoStrategy, AlgoTrade, AlgoLog
-from models.broker import BrokerAccount
+from models.broker import BrokerAccount, BrokerOAuthTransaction
 from models.futures_order import FuturesOrder, FuturesPosition
 from strategies.zeroloss.models import ZeroLossSignal, ZeroLossPerformance, ZeroLossRuntimeState
 from services import admin_group_service
@@ -100,6 +100,9 @@ async def purge_user_account_data(db: AsyncSession, user_id: UUID) -> dict[str, 
     )
     summary["zeroloss_runtime_state"] = int(zeroloss_runtime_res.rowcount or 0)
 
+    await db.execute(
+        delete(BrokerOAuthTransaction).where(BrokerOAuthTransaction.user_id == user_id)
+    )
     broker_res = await db.execute(
         delete(BrokerAccount).where(BrokerAccount.user_id == user_id)
     )

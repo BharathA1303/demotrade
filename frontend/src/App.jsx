@@ -29,6 +29,7 @@ import DashboardWorkspace from './workspaces/DashboardWorkspace';
 import TradingWorkspace from './workspaces/TradingWorkspace';
 import BrokerSelectPage from './pages/BrokerSelectPage';
 import BrokerCallbackPage from './pages/BrokerCallbackPage';
+import ZebuReturnPage from './pages/ZebuReturnPage';
 import BrokersPage from './pages/BrokersPage';
 import VerifyEmailPage from './pages/VerifyEmailPage';
 import CollectPhonePage from './pages/CollectPhonePage';
@@ -89,6 +90,9 @@ export default function App() {
                         <Route path="/select-mode" element={<Navigate to="/dashboard" replace />} />
                         <Route path="/select-broker" element={
                             <ProtectedRoute><BrokerSelectPage /></ProtectedRoute>
+                        } />
+                        <Route path="/broker/zebu/return" element={
+                            <ProtectedRoute><ZebuReturnPage /></ProtectedRoute>
                         } />
                         <Route path="/broker/callback" element={
                             <ProtectedRoute><BrokerCallbackPage /></ProtectedRoute>

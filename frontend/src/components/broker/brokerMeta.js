@@ -15,7 +15,7 @@ export const BROKERS = [
     color: "#00b894",
     active: true,
     authType: "oauth",
-    requiresCredentials: true,
+    requiresCredentials: false,
   },
   {
     id: "aliceblue",

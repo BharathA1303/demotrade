@@ -73,7 +73,7 @@ AlphaSync is a **virtual (paper) trading platform** for the Indian stock market 
 - **Database**: PostgreSQL 16 with Alembic migrations
 - **Cache**: Redis 7 (AOF persistence, LRU eviction)
 - **Auth**: JWT (HS256, access + refresh tokens) + TOTP 2FA + Firebase Auth
-- **Broker Integration**: Zebu/MYNT WebSocket (wss://go.mynt.in/NorenWSTP/)
+- **Broker Integration**: Zebu/MYNT OAuth sign-in, REST and WebSocket market data
 - **AI**: Grok API integration (AI Mentor)
 - **Encryption**: AES-256-GCM for broker tokens
 

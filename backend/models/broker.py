@@ -11,6 +11,7 @@ from sqlalchemy import (
     Column,
     String,
     Boolean,
+    Integer,
     DateTime,
     Text,
     ForeignKey,
@@ -59,6 +60,17 @@ class BrokerAccount(Base):
     # has to re-type their app credentials. See services/broker_crypto.py.
     credentials_enc = Column(Text, nullable=True)
 
+    # How the session was obtained. Zebu rows are only usable when this is "oauth";
+    # anything older is ignored and the user is asked to reconnect.
+    auth_method = Column(String(20), nullable=True)
+    # Goes up on every connect and disconnect, so late callbacks and refreshes lose.
+    connection_version = Column(
+        Integer, default=0, nullable=False, server_default=text("0")
+    )
+    # Short lease that lets one worker at a time renew the token.
+    refresh_lease_id = Column(String(36), nullable=True)
+    refresh_lease_until = Column(DateTime(timezone=True), nullable=True)
+
     connected_at = Column(
         DateTime(timezone=True),
         default=_utcnow,
@@ -88,3 +100,35 @@ class BrokerAccount(Base):
         return (
             f"<BrokerAccount user={uid} broker={self.broker} active={self.is_active}>"
         )
+
+
+class BrokerOAuthTransaction(Base):
+    """One attempt to connect a broker: short lived, single use, tied to user and browser."""
+
+    __tablename__ = "broker_oauth_transactions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    broker = Column(String(32), nullable=False)
+    # Only hashes of the state and the browser cookie are stored.
+    state_hash = Column(String(64), nullable=False, unique=True)
+    browser_hash = Column(String(64), nullable=False, unique=True)
+    return_to = Column(String(20), nullable=False)
+    connection_version = Column(Integer, nullable=False)
+    # pending → received → exchanging → (awaiting_confirmation →) completed
+    # or cancelled / failed / superseded
+    status = Column(String(24), nullable=False)
+    code_enc = Column(Text, nullable=True)
+    result_enc = Column(Text, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=_utcnow,
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)

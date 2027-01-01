@@ -1,26 +1,15 @@
 """
-ZebuProvider — Real-time market data via Zebu WebSocket feed.
+ZebuProvider — market data for one user, over their own Zebu OAuth session.
 
-Architecture:
-    - Single global WebSocket connection to Zebu's streaming API
-    - Token-based subscription management
-    - Incoming ticks are parsed, normalized to canonical Quote format,
-      and stored in Redis for low-latency reads
-    - Emits PRICE_UPDATED on every valid tick for instant WS broadcast
-    - Auto-reconnect with exponential backoff
-    - Heartbeat monitoring to detect dead connections
+    - REST calls follow the documented OAuth encoding: `jData` only, text/plain,
+      `Authorization: Bearer <access token>`, documented routes only
+    - The WebSocket logs in with `susertoken` and counts as live only after Zebu's
+      "ck" acknowledgement
+    - One task owns the socket: connect, log in, resubscribe, read, back off, repeat
+    - Ticks are normalised to the canonical quote format, cached and broadcast
 
-Zebu WebSocket Protocol (NorenOMS):
-    - Connect to: wss://ws1.zebull.in/NorenWS/
-    - Auth via connection request with jKey (session token)
-    - Subscribe with exchange|token pairs
-    - Tick data arrives as JSON with lp (last price), v (volume), etc.
-
-IMPORTANT: This provider is for MARKET DATA ONLY.
-    - No broker credentials stored
-    - No demat account access
-    - No real order placement
-    - Single read-only data feed
+MARKET DATA ONLY. No order, funds or holdings call is possible through this class.
+See ZEBU_BROKER.md for what Zebu has and has not documented.
 """
 
 import asyncio
@@ -29,15 +18,10 @@ import logging
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
-import httpx
 import websockets
-from websockets.exceptions import (
-    ConnectionClosed,
-    ConnectionClosedError,
-    InvalidStatusCode,
-)
+from websockets.exceptions import ConnectionClosed
 
 from providers.base import (
     MarketProvider,
@@ -47,338 +31,240 @@ from providers.base import (
 from providers.symbol_mapper import (
     canonical_to_zebu,
     zebu_token_to_canonical,
-    load_zebu_contracts,
     is_commodity_symbol,
     is_mcx_symbol,
     is_ncdex_symbol,
 )
-from services.broker_safety import is_safe_websocket_message
+from services import zebu_oauth
+from services.broker_safety import is_safe_websocket_message, validate_api_call
 
 logger = logging.getLogger(__name__)
 
+# Market data routes documented for OAuth tokens. SearchScrip is not among them.
+_REST_ROUTES = frozenset(
+    {
+        "/GetQuotes",
+        "/TPSeries",
+        "/EODChartData",
+        "/GetIndexList",
+        "/GetOptionChain",
+        "/GetLinkedScrips",
+    }
+)
+# EODChartData is the one documented request without a uid.
+_ROUTES_WITHOUT_UID = frozenset({"/EODChartData"})
+
+
+class _SocketRejected(Exception):
+    """Zebu did not acknowledge the socket login."""
+
 
 class ZebuProvider(MarketProvider):
-    """
-    Zebu WebSocket-based market data provider.
+    """Market data provider bound to a single user's Zebu access token."""
 
-    Per-user instances created by BrokerSessionManager after OAuth.
-    Each instance connects with the user's own session token.
-    """
+    # This session belongs to one user and must never serve another user's request.
+    private_session = True
 
-    # ── Reconnect strategy ──────────────────────────────────────────
     RECONNECT_BASE_DELAY = 1.0  # seconds
-    RECONNECT_MAX_DELAY = 60.0  # cap backoff at 60s
-    RECONNECT_BACKOFF_FACTOR = 2.0
-    MAX_RECONNECT_ATTEMPTS = 50  # give up after this many consecutive failures
+    RECONNECT_MAX_DELAY = 60.0
+    FAILURES_BEFORE_UNAVAILABLE = 3
+    ACK_TIMEOUT = 10.0
+    PING_INTERVAL = 30.0
+    PING_TIMEOUT = 10.0
+    RENEWAL_COOLDOWN = 300.0  # a token that was just renewed is not renewed again
+    RENEWAL_RETRY = 30.0
+    REST_CONCURRENCY = 5
 
-    # ── Heartbeat ───────────────────────────────────────────────────
-    HEARTBEAT_INTERVAL = 30.0  # send ping every 30s
-    HEARTBEAT_TIMEOUT = 10.0  # expect pong within 10s
     QUOTE_STALE_SECONDS = 20.0
-    STREAM_STALE_SECONDS = 25.0
 
     def __init__(
         self,
-        ws_url: str,
-        user_id: str = "",
-        api_key: str = "",
-        session_token: str = "",
-        redis_client=None,  # Optional: cache/redis_client.PriceCache
-        api_url: str = "",  # REST API base URL (e.g. https://go.mynt.in/NorenWClientTP)
+        user_id: str,
+        account_id: str,
+        session_token: str,
+        ws_url: str = "",
+        redis_client=None,
+        renew_token: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
     ):
-        self._ws_url = ws_url
         self._user_id = user_id
-        self._api_key = api_key
+        self._account_id = account_id
         self._session_token = session_token
+        self._ws_url = ws_url
         self._redis: Optional[object] = redis_client
-        self._api_url = api_url.rstrip("/") if api_url else ""
+        # Given the token Zebu refused, returns a new one or None.
+        self._renew_token_cb = renew_token
 
-        # Connection state
-        self._ws: Optional[websockets.WebSocketClientProtocol] = None
+        self._ws = None
         self._status = ProviderStatus.DISCONNECTED
         self._started_at: Optional[float] = None
         self._last_tick_at: Optional[float] = None
         self._reconnect_count = 0
         self._consecutive_failures = 0
 
-        # Subscription tracking
-        self._subscribed_symbols: set[str] = set()  # canonical symbols
-        self._pending_subscribe: set[str] = set()  # queued while disconnected
-
-        # In-memory latest prices (always available even without Redis)
+        self._subscribed_symbols: set[str] = set()  # wanted and mapped to a token
+        self._unresolved_symbols: set[str] = set()  # wanted, no token known yet
         self._price_cache: dict[str, dict] = {}
 
-        # Background tasks
-        self._recv_task: Optional[asyncio.Task] = None
-        self._heartbeat_task: Optional[asyncio.Task] = None
+        self._stream_task: Optional[asyncio.Task] = None
         self._running = False
-
-        # Lock for credential updates (prevent race during reconnect)
-        self._credential_lock = asyncio.Lock()
-
-    def _ws_is_closed(self) -> bool:
-        """Check if WebSocket is closed — compatible with websockets v10-v14+."""
-        if not self._ws:
-            return True
-        try:
-            return self._ws.closed  # websockets < 14
-        except AttributeError:
-            return self._ws.close_code is not None  # websockets 14+
+        self._renew_lock = asyncio.Lock()
+        self._next_renewal_at = 0.0
+        self._rest_slots = asyncio.Semaphore(self.REST_CONCURRENCY)
 
     # ── Lifecycle ───────────────────────────────────────────────────
 
     async def start(self) -> None:
-        """Connect to Zebu WebSocket and start receiving data."""
         self._running = True
         self._started_at = time.time()
-        logger.info(
-            f"ZebuProvider.start() | ws_url={self._ws_url} | "
-            f"user_id={'*' * 4 + self._user_id[-4:] if self._user_id else 'NONE'} | "
-            f"has_token={bool(self._session_token)}"
-        )
-
-        if not self.has_credentials():
-            logger.warning(
-                "ZebuProvider started without credentials — "
-                "waiting for broker session manager to inject them."
-            )
-            self._status = ProviderStatus.DISCONNECTED
+        if not self._ws_url:
+            logger.info("Zebu live feed is off: ZEBU_OAUTH_WS_URL is not set")
             return
-
-        await self._connect()
+        self._start_stream()
 
     async def stop(self) -> None:
-        """Gracefully disconnect."""
         self._running = False
-
-        if self._heartbeat_task and not self._heartbeat_task.done():
-            self._heartbeat_task.cancel()
-        if self._recv_task and not self._recv_task.done():
-            self._recv_task.cancel()
-
-        if self._ws:
-            try:
-                await self._ws.close()
-            except Exception:
-                pass
-
-        self._status = ProviderStatus.DISCONNECTED
+        await self._stop_stream()
+        self._session_token = ""
         logger.info("ZebuProvider stopped")
 
-    # ── Dynamic credential update ───────────────────────────────────
-
-    async def update_credentials(self, user_id: str, session_token: str) -> None:
-        """
-        Hot-swap the authentication credentials and reconnect.
-
-        Called by BrokerSessionManager when the active token changes
-        (e.g. user connect/disconnect/token rotation).
-
-        This triggers a clean disconnect + reconnect cycle so the
-        WebSocket re-authenticates with the new token.
-        """
-        async with self._credential_lock:
-            old_user = self._user_id
-            self._user_id = user_id
-            self._session_token = session_token
-
-            logger.info(
-                f"ZebuProvider credentials updated: "
-                f"{str(old_user)[:8] if old_user else 'none'}... → "
-                f"{str(user_id)[:8] if user_id else 'none'}..."
-            )
-
-            if not session_token:
-                # No token — disconnect but keep running for later reconnect
-                if self._ws and not self._ws_is_closed():
-                    try:
-                        await self._ws.close()
-                    except Exception:
-                        pass
-                self._status = ProviderStatus.DISCONNECTED
-                return
-
-            # Reconnect with new credentials
-            if self._running:
-                # Stop current recv/heartbeat tasks
-                if self._heartbeat_task and not self._heartbeat_task.done():
-                    self._heartbeat_task.cancel()
-                if self._recv_task and not self._recv_task.done():
-                    self._recv_task.cancel()
-                if self._ws and not self._ws_is_closed():
-                    try:
-                        await self._ws.close()
-                    except Exception:
-                        pass
-
-                self._consecutive_failures = 0
-                await self._connect()
-
-    def has_credentials(self) -> bool:
-        """Check if valid credentials are configured."""
-        return bool(self._user_id and self._session_token)
-
-    # ── Connection management ───────────────────────────────────────
-
-    async def _connect(self) -> None:
-        """Establish WebSocket connection and authenticate."""
+    def _start_stream(self) -> None:
         self._status = ProviderStatus.CONNECTING
-        logger.debug(
-            f"ZebuProvider._connect() | url={self._ws_url} | "
-            f"subscribed_symbols={len(self._subscribed_symbols)} | "
-            f"reconnect_count={self._reconnect_count}"
-        )
+        self._stream_task = asyncio.create_task(self._stream())
 
-        try:
-            self._ws = await websockets.connect(
-                self._ws_url,
-                ping_interval=None,  # we handle heartbeats ourselves
-                ping_timeout=None,
-                close_timeout=10,
-                max_size=2**20,  # 1 MB max message
+    async def _stop_stream(self) -> None:
+        task, self._stream_task = self._stream_task, None
+        if task and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self._status = ProviderStatus.DISCONNECTED
+
+    @property
+    def session_token(self) -> str:
+        return self._session_token
+
+    async def update_token(self, session_token: str) -> None:
+        """Switch to a renewed token and log the socket in again with it."""
+        if session_token == self._session_token:
+            return
+        self._session_token = session_token
+        if self._running and self._ws_url:
+            await self._stop_stream()
+            self._consecutive_failures = 0
+            self._start_stream()
+
+    async def _renew(self, rejected: str) -> bool:
+        """Zebu refused `rejected`. True when a different token is ready to use."""
+        async with self._renew_lock:
+            if not self._running:
+                return False
+            if self._session_token != rejected:
+                return True
+            if self._renew_token_cb is None or time.monotonic() < self._next_renewal_at:
+                return False
+            token = await self._renew_token_cb(rejected)
+            renewed = bool(token) and token != rejected and self._running
+            self._next_renewal_at = time.monotonic() + (
+                self.RENEWAL_COOLDOWN if renewed else self.RENEWAL_RETRY
+            )
+            if renewed:
+                self._session_token = token
+            return renewed
+
+    @property
+    def feed_state(self) -> str:
+        """Health of live prices, separate from whether the user is signed in."""
+        if not self._ws_url:
+            return "not_enabled"
+        if self._status == ProviderStatus.CONNECTED:
+            return "live"
+        if (
+            self._status in (ProviderStatus.CONNECTING, ProviderStatus.RECONNECTING)
+            and self._consecutive_failures < self.FAILURES_BEFORE_UNAVAILABLE
+        ):
+            return "connecting"
+        return "unavailable"
+
+    # ── WebSocket ───────────────────────────────────────────────────
+
+    async def _stream(self) -> None:
+        while self._running:
+            try:
+                await self._run_socket()
+            except _SocketRejected:
+                logger.warning("Zebu socket login was not acknowledged")
+                # A dead token and a socket problem look alike here. A REST call tells
+                # them apart, and renews the token if that is the cause.
+                await self._rest_post("/GetQuotes", {"exch": "NSE", "token": "22"})
+            except ConnectionClosed as e:
+                logger.warning(f"Zebu socket closed: code={e.rcvd.code if e.rcvd else None}")
+            except Exception as e:
+                logger.warning(f"Zebu socket failed: {type(e).__name__}")
+
+            self._ws = None
+            self._consecutive_failures += 1
+            self._reconnect_count += 1
+            self._status = (
+                ProviderStatus.ERROR
+                if self._consecutive_failures >= self.FAILURES_BEFORE_UNAVAILABLE
+                else ProviderStatus.RECONNECTING
+            )
+            await asyncio.sleep(
+                min(
+                    self.RECONNECT_BASE_DELAY * 2 ** min(self._consecutive_failures - 1, 10),
+                    self.RECONNECT_MAX_DELAY,
+                )
             )
 
-            # ── Authenticate ────────────────────────────────────────
-            auth_msg = {
-                "t": "c",  # connection type
+    async def _run_socket(self) -> None:
+        # Pings are sent by the library, which closes the socket when they go unanswered.
+        async with websockets.connect(
+            self._ws_url,
+            ping_interval=self.PING_INTERVAL,
+            ping_timeout=self.PING_TIMEOUT,
+            close_timeout=2,
+            max_size=2**20,
+        ) as ws:
+            self._ws = ws
+            login = {
+                "t": "c",
                 "uid": self._user_id,
-                "actid": self._user_id,
+                "actid": self._account_id,
+                "source": "WEB",
                 "susertoken": self._session_token,
-                "accesstoken": self._session_token,  # MYNT OAuth tokens
-                "source": "API",
             }
-            if not is_safe_websocket_message(auth_msg):
-                logger.error(
-                    "Safety guard blocked auth message — this should never happen"
-                )
-                self._status = ProviderStatus.ERROR
-                return
-
-            await self._ws.send(json.dumps(auth_msg))
-
-            # Wait for auth response
-            raw = await asyncio.wait_for(self._ws.recv(), timeout=10.0)
-            resp = json.loads(raw)
-
-            if resp.get("s") != "OK":
-                error_msg = resp.get("emsg", "Unknown auth error")
-                logger.error(f"ZebuProvider auth failed: {error_msg}")
-                self._status = ProviderStatus.ERROR
-                return
+            await self._send(login)
+            try:
+                ack = json.loads(await asyncio.wait_for(ws.recv(), self.ACK_TIMEOUT))
+            except (ValueError, asyncio.TimeoutError):
+                raise _SocketRejected() from None
+            if (
+                not isinstance(ack, dict)
+                or ack.get("t") != "ck"
+                or str(ack.get("s", "")).lower() != "ok"
+            ):
+                raise _SocketRejected()
 
             self._status = ProviderStatus.CONNECTED
             self._consecutive_failures = 0
-            logger.info(
-                f"[ZEBU WS CONNECTED] authenticated | "
-                f"user={str(self._user_id)[:8] if self._user_id else '?'}... | "
-                f"pending_resubscribe={len(self._subscribed_symbols)} | "
-                f"subscribed_total={len(self._subscribed_symbols)} | "
-                f"pending_queue={len(self._pending_subscribe)}"
-            )
+            resolved = {s for s in self._unresolved_symbols if canonical_to_zebu(s)}
+            self._unresolved_symbols -= resolved
+            self._subscribed_symbols |= resolved
+            logger.info(f"Zebu feed live, {len(self._subscribed_symbols)} symbols")
+            await self._send_scrips("t", self._subscribed_symbols)
 
-            # Re-subscribe symbols that were active before reconnect
-            if self._subscribed_symbols:
-                await self._send_subscribe(self._subscribed_symbols)
-
-            # Subscribe any symbols queued while disconnected
-            if self._pending_subscribe:
-                await self._send_subscribe(self._pending_subscribe)
-                self._subscribed_symbols.update(self._pending_subscribe)
-                self._pending_subscribe.clear()
-
-            # Start background receivers
-            self._recv_task = asyncio.create_task(self._receive_loop())
-            self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
-
-        except Exception as e:
-            logger.error(f"ZebuProvider connection failed: {e}")
-            self._status = ProviderStatus.ERROR
-            if self._running:
-                asyncio.create_task(self._reconnect())
-
-    async def _reconnect(self) -> None:
-        """Reconnect with exponential backoff."""
-        if not self._running:
-            return
-
-        self._consecutive_failures += 1
-        if self._consecutive_failures > self.MAX_RECONNECT_ATTEMPTS:
-            logger.error(
-                f"ZebuProvider: Max reconnect attempts ({self.MAX_RECONNECT_ATTEMPTS}) reached. Giving up."
-            )
-            self._status = ProviderStatus.ERROR
-            return
-
-        delay = min(
-            self.RECONNECT_BASE_DELAY
-            * (self.RECONNECT_BACKOFF_FACTOR ** (self._consecutive_failures - 1)),
-            self.RECONNECT_MAX_DELAY,
-        )
-        self._status = ProviderStatus.RECONNECTING
-        self._reconnect_count += 1
-
-        logger.warning(
-            f"ZebuProvider reconnecting in {delay:.1f}s "
-            f"(attempt {self._consecutive_failures}/{self.MAX_RECONNECT_ATTEMPTS})"
-        )
-        await asyncio.sleep(delay)
-
-        if self._running:
-            await self._connect()
-
-    # ── Data receiving ──────────────────────────────────────────────
-
-    async def _receive_loop(self) -> None:
-        """Main loop that reads messages from Zebu WebSocket."""
-        try:
-            async for raw_message in self._ws:
-                if not self._running:
-                    break
-
+            async for raw in ws:
                 try:
-                    data = json.loads(raw_message)
-                    msg_type = data.get("t")
-
-                    if msg_type == "tk" or msg_type == "tf":
-                        tick_exchange = str(data.get("e") or "").upper()
-                        if tick_exchange in ("MCX", "NCDEX"):
-                            logger.info(
-                                f"[MCX RAW TICK] t={msg_type} e={tick_exchange} "
-                                f"tk={data.get('tk')} ts={data.get('ts')} "
-                                f"lp={data.get('lp')} bp1={data.get('bp1')} "
-                                f"sp1={data.get('sp1')} oi={data.get('oi')} "
-                                f"v={data.get('v')}"
-                            )
+                    data = json.loads(raw)
+                    if data.get("t") in ("tk", "tf"):
                         await self._handle_tick(data)
-                    elif msg_type == "dk" or msg_type == "df":
-                        logger.debug(f"Zebu depth data: {data.get('tk', 'unknown')}")
-                    elif msg_type == "om":
-                        pass
-                    elif msg_type == "hb":
-                        logger.debug("[ZEBU HEARTBEAT] pong received")
-                    else:
-                        logger.debug(f"Zebu unknown message type: {msg_type}")
-
-                except json.JSONDecodeError:
-                    logger.warning(f"Zebu non-JSON message: {raw_message[:100]}")
+                except ValueError:
+                    logger.warning("Zebu sent a message that is not JSON")
                 except Exception as e:
                     logger.error(f"Zebu tick processing error: {e}", exc_info=True)
 
-        except ConnectionClosed as e:
-            logger.warning(
-                f"ZebuProvider WebSocket closed: code={e.code} reason={e.reason}"
-            )
-        except ConnectionClosedError as e:
-            logger.warning(f"ZebuProvider connection closed with error: {e}")
-        except asyncio.CancelledError:
-            return
-        except Exception as e:
-            logger.error(f"ZebuProvider receive loop error: {e}", exc_info=True)
-
-        # Connection lost — reconnect
-        if self._running:
-            self._status = ProviderStatus.RECONNECTING
-            asyncio.create_task(self._reconnect())
+    async def _send(self, message: dict) -> None:
+        if is_safe_websocket_message(message):
+            await self._ws.send(json.dumps(message))
 
     async def _handle_tick(self, data: dict) -> None:
         """
@@ -615,152 +501,42 @@ class ZebuProvider(MarketProvider):
             except Exception as e:
                 logger.debug(f"FUTURES_QUOTE emit failed for {canonical}: {e}")
 
-    # ── Heartbeat ───────────────────────────────────────────────────
-
-    async def _heartbeat_loop(self) -> None:
-        """Send periodic heartbeats to keep the connection alive."""
-        try:
-            while self._running and self._ws and not self._ws_is_closed():
-                try:
-                    hb_msg = json.dumps({"t": "h"})
-                    await self._ws.send(hb_msg)
-                    pong_waiter = await self._ws.ping()
-                    await asyncio.wait_for(
-                        pong_waiter,
-                        timeout=self.HEARTBEAT_TIMEOUT,
-                    )
-                    logger.debug("Zebu heartbeat sent")
-                except Exception as e:
-                    logger.warning(f"Zebu heartbeat send failed: {e}")
-                    break
-
-                await asyncio.sleep(self.HEARTBEAT_INTERVAL)
-        except asyncio.CancelledError:
-            return
-
     # ── Subscriptions ───────────────────────────────────────────────
 
     async def subscribe(self, symbols: list[str]) -> None:
-        """Subscribe to price updates for canonical symbols."""
-        new_symbols = set()
-        unresolved_symbols = set()
-
-        # Batch-register missing NSE mappings from master contracts before per-symbol resolve.
-        try:
-            from services.contract_loader import ensure_nse_equity_mappings
-
-            await ensure_nse_equity_mappings([self._fmt(s) for s in symbols if s])
-        except Exception as e:
-            logger.debug(f"Zebu subscribe master-contract preload skipped: {e}")
-
-        for s in symbols:
-            fmt = self._fmt(s)
-            if fmt not in self._subscribed_symbols:
-                # Resolve unknown symbols before subscribing
-                if not canonical_to_zebu(fmt):
-                    await self._resolve_symbol(fmt)
-                if canonical_to_zebu(fmt):
-                    new_symbols.add(fmt)
-                else:
-                    unresolved_symbols.add(fmt)
-
-        if not new_symbols and not unresolved_symbols:
+        """Add symbols to the live feed. Symbols already subscribed are skipped."""
+        wanted = {self._fmt(s) for s in symbols if s} - self._subscribed_symbols
+        if not wanted:
             return
+        if any(not canonical_to_zebu(s) for s in wanted):
+            await self._load_mappings(wanted)
 
-        if self._status == ProviderStatus.CONNECTED and self._ws:
-            if new_symbols:
-                await self._send_subscribe(new_symbols)
-                self._subscribed_symbols.update(new_symbols)
-        else:
-            # Queue for when connection is established
-            if new_symbols:
-                self._pending_subscribe.update(new_symbols)
-                self._subscribed_symbols.update(new_symbols)
-            logger.debug(
-                f"Zebu: queued {len(new_symbols)} symbols for subscription (not connected)"
-            )
-
-        if unresolved_symbols:
-            self._pending_subscribe.update(unresolved_symbols)
-            logger.warning(
-                f"Zebu unresolved symbols (token mapping missing): {sorted(unresolved_symbols)[:8]}"
-            )
+        mapped = {s for s in wanted if canonical_to_zebu(s)} - self._subscribed_symbols
+        unresolved = wanted - mapped - self._subscribed_symbols
+        self._subscribed_symbols |= mapped
+        self._unresolved_symbols = (self._unresolved_symbols | unresolved) - mapped
+        if unresolved:
+            logger.debug(f"Zebu: no token known for {sorted(unresolved)[:8]}")
+        if mapped and self._status == ProviderStatus.CONNECTED:
+            await self._send_scrips("t", mapped)
+        # Otherwise the next successful login subscribes to everything that is wanted.
 
     async def unsubscribe(self, symbols: list[str]) -> None:
-        """Unsubscribe from price updates."""
-        remove_symbols = set()
-        for s in symbols:
-            fmt = self._fmt(s)
-            if fmt in self._subscribed_symbols:
-                remove_symbols.add(fmt)
+        requested = {self._fmt(s) for s in symbols}
+        self._unresolved_symbols -= requested
+        remove = requested & self._subscribed_symbols
+        self._subscribed_symbols -= remove
+        if remove and self._status == ProviderStatus.CONNECTED:
+            await self._send_scrips("u", remove)
 
-        if not remove_symbols:
+    async def _send_scrips(self, kind: str, symbols: set[str]) -> None:
+        scrips = self._build_scrip_list(symbols)
+        if not scrips:
             return
-
-        self._subscribed_symbols -= remove_symbols
-        self._pending_subscribe -= remove_symbols
-
-        if self._status == ProviderStatus.CONNECTED and self._ws:
-            await self._send_unsubscribe(remove_symbols)
-
-    async def _send_subscribe(self, symbols: set[str]) -> None:
-        """Send subscription request to Zebu for the given canonical symbols."""
-        scrip_list = self._build_scrip_list(symbols)
-        if not scrip_list:
-            logger.warning(
-                f"[MCX SUBSCRIBE EMPTY] _build_scrip_list returned empty for: "
-                f"{sorted(symbols)[:10]}"
-            )
-            return
-
-        # Log commodity-specific subscribe details
-        mcx_pairs = [p for p in scrip_list.split("#") if p.startswith(("MCX|", "NCDEX|"))]
-        if mcx_pairs:
-            logger.info(
-                f"[MCX SUBSCRIBE] {len(mcx_pairs)} commodity pairs: {mcx_pairs}"
-            )
-        for sym in symbols:
-            mapping = canonical_to_zebu(sym)
-            if mapping and mapping.get("exchange") in ("MCX", "NCDEX"):
-                logger.info(
-                    f"[MCX SUBSCRIBE DETAIL] {sym} → "
-                    f"exchange={mapping['exchange']} token={mapping['token']} "
-                    f"trading={mapping.get('trading_symbol')}"
-                )
-
-        msg = json.dumps(
-            {
-                "t": "t",  # touchline subscribe
-                "k": scrip_list,
-            }
-        )
         try:
-            if not is_safe_websocket_message({"t": "t"}):
-                return
-            await self._ws.send(msg)
-            logger.info(f"Zebu subscribed: {scrip_list}")
-        except Exception as e:
-            logger.error(f"Zebu subscribe send failed: {e}")
-
-    async def _send_unsubscribe(self, symbols: set[str]) -> None:
-        """Send unsubscribe request to Zebu."""
-        scrip_list = self._build_scrip_list(symbols)
-        if not scrip_list:
-            return
-
-        msg = json.dumps(
-            {
-                "t": "u",  # touchline unsubscribe
-                "k": scrip_list,
-            }
-        )
-        try:
-            if not is_safe_websocket_message({"t": "u"}):
-                return
-            await self._ws.send(msg)
-            logger.info(f"Zebu unsubscribed: {scrip_list}")
-        except Exception as e:
-            logger.error(f"Zebu unsubscribe send failed: {e}")
+            await self._send({"t": kind, "k": scrips})
+        except ConnectionClosed:
+            pass  # the stream task reconnects and resubscribes
 
     def get_subscribed_symbols(self) -> set[str]:
         return self._subscribed_symbols.copy()
@@ -772,320 +548,80 @@ class ZebuProvider(MarketProvider):
 
         async def _fetch_one(sym: str):
             try:
-                q = await self.get_quote(sym)
-                return (self._fmt(sym), q)
+                return self._fmt(sym), await self.get_quote(sym)
             except Exception:
-                return (self._fmt(sym), None)
+                return self._fmt(sym), None
 
         pairs = await asyncio.gather(*[_fetch_one(s) for s in symbols])
         return {sym: q for sym, q in pairs if q}
 
-    # ── REST API helpers ────────────────────────────────────────────
-
-    async def _rest_post(
-        self,
-        route: str,
-        payload: dict,
-        content_type: str = "application/x-www-form-urlencoded",
-    ):
+    async def _rest_post(self, route: str, payload: dict):
         """
-        Send a jData-encoded POST to the Zebu/MYNT REST API.
-        Returns parsed JSON (dict or list) on success, None on failure.
+        POST to a documented market data route. Returns parsed JSON, or None on failure.
+        A refused token is renewed once and the call repeated.
         """
-        if not self._api_url:
-            logger.warning("ZebuProvider REST call skipped — no api_url configured")
+        if route not in _REST_ROUTES:
+            logger.debug(f"Zebu {route} is not documented for OAuth, skipped")
             return None
-        if not self._session_token:
-            logger.warning("ZebuProvider REST call skipped — no session token")
-            return None
+        url = f"{zebu_oauth.API_BASE}{route}"
+        validate_api_call(url, "POST")
+        body = dict(payload)
+        if route not in _ROUTES_WITHOUT_UID:
+            body["uid"] = self._user_id
 
-        url = f"{self._api_url}{route}"
-        payload["uid"] = self._user_id
-        payload["actid"] = self._user_id
-        jdata = "jData=" + json.dumps(payload) + f"&jKey={self._session_token}"
+        for attempt in range(2):
+            token = self._session_token
+            if not token:
+                return None
+            status, result = await self._send_rest(url, route, body, token)
+            if not self._is_token_refused(status, result):
+                return result if status == 200 else None
+            if attempt or not await self._renew(token):
+                logger.warning(f"Zebu {route}: access token refused")
+                return None
+        return None
 
+    async def _send_rest(self, url: str, route: str, body: dict, token: str):
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(
+            async with self._rest_slots, zebu_oauth.http_client() as client:
+                response = await client.post(
                     url,
-                    data=jdata,
-                    headers={"Content-Type": content_type},
+                    content=zebu_oauth.encode_jdata(body),
+                    headers={"Content-Type": "text/plain", "Authorization": f"Bearer {token}"},
                 )
-                if resp.status_code != 200:
-                    logger.warning(
-                        f"Zebu REST {route} HTTP {resp.status_code}: {resp.text[:200]}"
-                    )
-                    return None
-
-                # Handle encoding — Zebu may return non-UTF-8 data
-                raw = resp.content
-                if not raw or not raw.strip():
-                    logger.warning(f"Zebu REST {route} empty response")
-                    return None
-
-                try:
-                    text = raw.decode("utf-8")
-                except UnicodeDecodeError:
-                    text = raw.decode("latin-1", errors="replace")
-
-                if not text.strip():
-                    logger.warning(f"Zebu REST {route} blank response after decode")
-                    return None
-
-                result = json.loads(text)
-                logger.debug(
-                    f"Zebu REST {route} → {type(result).__name__} "
-                    f"len={len(result) if isinstance(result, list) else 'dict'}"
-                )
-                return result
-        except json.JSONDecodeError as e:
-            logger.error(
-                f"Zebu REST {route} JSON parse failed: {e} body={text[:200] if 'text' in dir() else '?'}"
-            )
-            return None
         except Exception as e:
-            logger.error(f"Zebu REST {route} failed ({type(e).__name__}): {e}")
-            return None
+            logger.warning(f"Zebu {route} failed: {type(e).__name__}")
+            return None, None
+        if response.status_code != 200:
+            logger.warning(f"Zebu {route} returned HTTP {response.status_code}")
+        try:
+            # Zebu sometimes sends names that are not valid UTF-8.
+            return response.status_code, json.loads(response.content.decode("utf-8", "replace"))
+        except ValueError:
+            return response.status_code, None
 
-    async def _resolve_symbol(self, canonical: str) -> Optional[dict]:
-        """
-        Dynamically resolve a canonical symbol to its Zebu token via SearchScrip.
-        Result is registered in the global symbol map for future calls.
-        Returns the mapping dict or None if not found.
+    @staticmethod
+    def _is_token_refused(status: Optional[int], result) -> bool:
+        if status == 401:
+            return True
+        message = str(result.get("emsg") or "").lower() if isinstance(result, dict) else ""
+        return "session expired" in message or "invalid session key" in message
 
-        Tries MCX exchange first for known commodity symbols, else NSE.
-        """
-        canonical_upper = str(canonical or "").strip().upper()
-        base = canonical_upper.split(".")[0].upper()
-
-        # Detect derivative contracts (examples: NIFTY30APR2026FUT, NIFTY24APR2523000CE).
-        is_derivative = bool(
-            re.search(r"\d", canonical_upper)
-            and re.search(r"(FUT|CE|PE)$", canonical_upper)
-        )
-
-        derivative_root = ""
-        derivative_search_terms: list[str] = []
-        if is_derivative:
-            derivative_root = re.split(r"\d", canonical_upper, maxsplit=1)[0].upper()
-            if not derivative_root:
-                derivative_root = canonical_upper
-
-            derivative_search_terms.append(canonical_upper)
-            # Convert YYYY-form contracts to YY-form (common Noren tsym style),
-            # e.g. NIFTY30APR2026FUT -> NIFTY30APR26FUT.
-            yy_variant = re.sub(
-                r"(\d{2}[A-Z]{3})20(\d{2})(?=(FUT|CE|PE|F)$)",
-                r"\1\2",
-                canonical_upper,
-            )
-            if yy_variant != canonical_upper:
-                derivative_search_terms.append(yy_variant)
-            if derivative_root not in derivative_search_terms:
-                derivative_search_terms.append(derivative_root)
-
-            # Preserve order, remove duplicates.
-            derivative_search_terms = list(dict.fromkeys(derivative_search_terms))
-
-        # Determine candidate exchanges to search.
-        if is_ncdex_symbol(canonical_upper):
-            exchange_candidates = ["NCDEX"]
-            search_text = base
-        elif is_mcx_symbol(canonical_upper):
-            exchange_candidates = ["MCX"]
-            search_text = base
-        elif is_commodity_symbol(canonical_upper):
-            exchange_candidates = ["MCX", "NCDEX"]
-            search_text = base
-        elif is_derivative:
-            if any(x in canonical_upper for x in ["SENSEX", "BANKEX"]):
-                exchange_candidates = ["BFO", "NFO"]
-            else:
-                exchange_candidates = ["NFO", "BFO"]
-            search_text = canonical_upper
-        elif canonical_upper.endswith(".BO"):
-            exchange_candidates = ["BSE"]
-            search_text = base
-        elif canonical_upper.endswith(".NS"):
-            exchange_candidates = ["NSE"]
-            search_text = base
-        else:
-            exchange_candidates = ["NSE", "BSE"]
-            search_text = base
-
-        # Prefer official NSE master contract tokens (exact symbol, no fuzzy fallbacks).
+    async def _load_mappings(self, symbols) -> None:
+        """Look up exchange tokens in the NSE master contract file."""
         try:
             from services.contract_loader import ensure_nse_equity_mappings
 
-            await ensure_nse_equity_mappings([canonical_upper])
-            mapped = canonical_to_zebu(canonical_upper)
-            if mapped:
-                logger.info(
-                    "Resolved %s from NSE master contracts → token=%s",
-                    canonical_upper,
-                    mapped.get("token"),
-                )
-                return mapped
+            await ensure_nse_equity_mappings(list(symbols))
         except Exception as e:
-            logger.debug(
-                "NSE master ensure failed for %s: %s", canonical_upper, e
-            )
+            logger.debug(f"NSE master contract lookup failed: {e}")
 
-        try:
-            for exchange in exchange_candidates:
-                if is_derivative:
-                    search_terms = derivative_search_terms
-                elif exchange in {"NSE", "BSE"}:
-                    # Zebu cash symbols are registered as SYMBOL-EQ in SearchScrip.
-                    search_terms = list(
-                        dict.fromkeys([f"{base}-EQ", base, search_text])
-                    )
-                else:
-                    search_terms = [search_text]
-                values = []
-
-                for term in search_terms:
-                    data = await self._rest_post(
-                        "/SearchScrip", {"exch": exchange, "stext": term}
-                    )
-                    if not data or data.get("stat") != "Ok":
-                        continue
-                    values.extend(data.get("values", []))
-
-                if not values:
-                    continue
-
-                # Deduplicate by exchange+token+tsym while preserving order.
-                deduped_values = []
-                seen_keys = set()
-                for item in values:
-                    item_exch = str(item.get("exch") or exchange).strip().upper()
-                    item_token = str(item.get("token") or "").strip()
-                    item_tsym = str(item.get("tsym") or "").strip().upper()
-                    dedup_key = (item_exch, item_token, item_tsym)
-                    if dedup_key in seen_keys:
-                        continue
-                    seen_keys.add(dedup_key)
-                    deduped_values.append(item)
-
-                values = deduped_values
-
-                derivative_exact_candidates = {
-                    s.upper() for s in derivative_search_terms if s
-                }
-
-                # Pass 1: strict exact match
-                for item in values:
-                    tsym = str(item.get("tsym", "")).strip().upper()
-                    token = str(item.get("token", "")).strip()
-                    if not token:
-                        continue
-
-                    if exchange == "MCX" and (tsym == base or tsym.startswith(base)):
-                        # Additional check: ensure it's a futures contract, not an unrelated symbol
-                        if tsym == base or (tsym.startswith(base) and tsym.endswith(("FUT", "F"))):
-                            load_zebu_contracts(
-                                [
-                                    {
-                                        "symbol": base,
-                                        "canonical": canonical_upper,
-                                        "token": token,
-                                        "exchange": "MCX",
-                                        "trading_symbol": tsym,
-                                    }
-                                ]
-                            )
-                            logger.info(
-                                f"Dynamically resolved MCX {canonical_upper} → token={token} tsym={tsym}"
-                            )
-                            return canonical_to_zebu(canonical_upper)
-
-                    if is_derivative and tsym in derivative_exact_candidates:
-                        load_zebu_contracts(
-                            [
-                                {
-                                    "symbol": canonical_upper,
-                                    "canonical": canonical_upper,
-                                    "token": token,
-                                    "exchange": exchange,
-                                    "trading_symbol": tsym,
-                                }
-                            ]
-                        )
-                        logger.info(
-                            f"Dynamically resolved derivative {canonical_upper} ({exchange}) → token={token}"
-                        )
-                        return canonical_to_zebu(canonical_upper)
-
-                    if (
-                        not is_derivative
-                        and exchange in {"NSE", "BSE"}
-                        and tsym in {base, f"{base}-EQ"}
-                    ):
-                        load_zebu_contracts(
-                            [
-                                {
-                                    "symbol": base,
-                                    "token": token,
-                                    "exchange": exchange,
-                                    "trading_symbol": tsym,
-                                }
-                            ]
-                        )
-                        logger.info(
-                            f"Dynamically resolved equity {canonical_upper} ({exchange}) → token={token}"
-                        )
-                        return canonical_to_zebu(canonical_upper)
-
-                # Pass 2: fuzzy fallback for derivatives/MCX if exact not present
-                for item in values:
-                    tsym = str(item.get("tsym", "")).strip().upper()
-                    token = str(item.get("token", "")).strip()
-                    if not token:
-                        continue
-
-                    if exchange == "MCX" and base in tsym:
-                        load_zebu_contracts(
-                            [
-                                {
-                                    "symbol": base,
-                                    "canonical": canonical_upper,
-                                    "token": token,
-                                    "exchange": "MCX",
-                                    "trading_symbol": tsym,
-                                }
-                            ]
-                        )
-                        logger.info(
-                            f"Dynamically resolved MCX {canonical_upper} → token={token} tsym={tsym} (fuzzy)"
-                        )
-                        return canonical_to_zebu(canonical_upper)
-
-                    if (
-                        is_derivative
-                        and derivative_root
-                        and derivative_root in tsym
-                        and tsym.endswith(("FUT", "CE", "PE", "F"))
-                    ):
-                        load_zebu_contracts(
-                            [
-                                {
-                                    "symbol": canonical_upper,
-                                    "canonical": canonical_upper,
-                                    "token": token,
-                                    "exchange": exchange,
-                                    "trading_symbol": tsym,
-                                }
-                            ]
-                        )
-                        logger.info(
-                            f"Dynamically resolved derivative {canonical_upper} ({exchange}) → token={token} tsym={tsym} (fuzzy)"
-                        )
-                        return canonical_to_zebu(canonical_upper)
-
-        except Exception as e:
-            logger.warning(f"SearchScrip resolve failed for {canonical}: {e}")
-        return None
+    async def _resolve_symbol(self, canonical: str) -> Optional[dict]:
+        """Exchange and token for a symbol, or None when the master files lack it."""
+        symbol = str(canonical or "").strip().upper()
+        if not canonical_to_zebu(symbol):
+            await self._load_mappings([symbol])
+        return canonical_to_zebu(symbol)
 
     def _extract_quote_metrics(
         self, data: dict, lp: float, prev_cache: Optional[dict] = None
@@ -1154,22 +690,9 @@ class ZebuProvider(MarketProvider):
         Used when WebSocket cache has no data yet — broker token required.
         """
         symbol = self._fmt(symbol)
-        mapping = canonical_to_zebu(symbol)
+        mapping = await self._resolve_symbol(symbol)
         if not mapping:
-            try:
-                from services.contract_loader import ensure_nse_equity_mappings
-
-                await ensure_nse_equity_mappings([symbol])
-                mapping = canonical_to_zebu(symbol)
-            except Exception:
-                pass
-        if not mapping:
-            mapping = await self._resolve_symbol(symbol)
-        if not mapping:
-            logger.warning(
-                "No Zebu mapping for REST quote: %s (NSE master + SearchScrip failed)",
-                symbol,
-            )
+            logger.warning(f"No Zebu mapping for REST quote: {symbol}")
             return None
 
         data = await self._rest_post(
@@ -1179,7 +702,7 @@ class ZebuProvider(MarketProvider):
                 "token": mapping["token"],
             },
         )
-        if not data or data.get("stat") != "Ok":
+        if not isinstance(data, dict) or data.get("stat") != "Ok":
             return None
 
         lp = self._safe_float(data.get("lp"))
@@ -1222,38 +745,23 @@ class ZebuProvider(MarketProvider):
         Also auto-subscribes the symbol to the WS feed if not already tracked.
         """
         symbol = self._fmt(symbol)
-        stream_stale = self._is_stream_stale()
 
-        # 1. In-memory cache (fastest — populated by WS ticks)
-        if symbol in self._price_cache:
-            cached_quote = self._price_cache[symbol]
-            if not self._is_quote_stale(cached_quote):
-                return cached_quote
+        # 1. Cached quote from a tick or a recent REST call
+        cached = self._price_cache.get(symbol)
+        if cached and not self._is_quote_stale(cached):
+            return cached
 
-        # 2. Ensure symbol mapping exists so WS subscription can be made.
-        if not canonical_to_zebu(symbol):
-            try:
-                await self._resolve_symbol(symbol)
-            except Exception:
-                pass
-
-        # 3. REST API fetch (optional) — controlled by config strictness.
-        # When STRICT_ZEBU_MARKET_DATA is True we avoid REST fallbacks and
-        # return None so callers do not receive stale or synthetic values.
-        try:
-            from config.settings import settings
-            allow_rest = not getattr(settings, "STRICT_ZEBU_MARKET_DATA", True) == True
-        except Exception:
-            allow_rest = False
+        # 2. REST. STRICT_ZEBU_MARKET_DATA keeps prices on the live feed alone, which
+        # only makes sense while there is a live feed.
+        from config.settings import settings
 
         quote = None
-        if allow_rest:
+        if not settings.STRICT_ZEBU_MARKET_DATA or not self._ws_url:
             quote = await self.get_rest_quote(symbol)
 
-        # 4. Auto-subscribe to WS so future quotes arrive via ticks
-        if symbol not in self._subscribed_symbols and canonical_to_zebu(symbol):
-            asyncio.create_task(self.subscribe([symbol]))
-
+        # 3. Subscribe, so the next quotes arrive as ticks
+        if symbol not in self._subscribed_symbols:
+            await self.subscribe([symbol])
         return quote
 
     # ── Historical data (Zebu REST) ─────────────────────────────────
@@ -1300,9 +808,7 @@ class ZebuProvider(MarketProvider):
         Returns list of dicts: [{time, open, high, low, close, volume}, ...]
         """
         symbol = self._fmt(symbol)
-        mapping = canonical_to_zebu(symbol)
-        if not mapping:
-            mapping = await self._resolve_symbol(symbol)
+        mapping = await self._resolve_symbol(symbol)
         if not mapping:
             logger.warning(f"No Zebu mapping for history: {symbol}")
             return []
@@ -1362,7 +868,6 @@ class ZebuProvider(MarketProvider):
         interval: minutes as string — valid: 1, 3, 5, 10, 15, 30, 60, 120, 240
         """
         payload = {
-            "ordersource": "API",
             "exch": exchange,
             "token": token,
             "st": str(st_epoch),
@@ -1377,12 +882,6 @@ class ZebuProvider(MarketProvider):
         if not data:
             logger.warning("Zebu TPSeries returned None/empty")
             return []
-
-        logger.debug(
-            f"Zebu TPSeries response type={type(data).__name__} "
-            f"len={len(data) if isinstance(data, list) else 1} "
-            f"sample={str(data[:1] if isinstance(data, list) else data)[:300]}"
-        )
 
         # TPSeries normally returns candle dicts directly, but some exchange
         # segments can mirror EODChartData and return JSON strings.
@@ -1401,7 +900,7 @@ class ZebuProvider(MarketProvider):
         # Single dict — could be an error or a single candle
         if isinstance(data, dict):
             if data.get("stat") == "Not_Ok":
-                logger.warning(f"Zebu TPSeries error: {data.get('emsg', 'unknown')}")
+                logger.warning("Zebu TPSeries returned no candles")
                 return []
             return self._parse_candles([data])
 
@@ -1418,13 +917,11 @@ class ZebuProvider(MarketProvider):
         sym_str = f"{exchange}:{trading_symbol}"
         payload = {
             "sym": sym_str,
-            "from": str(st_epoch),
-            "to": str(et_epoch),
+            "from": st_epoch,
+            "to": et_epoch,
         }
         logger.info(f"Zebu EODChartData request: sym={sym_str}")
-        data = await self._rest_post(
-            "/EODChartData", payload, content_type="application/x-www-form-urlencoded"
-        )
+        data = await self._rest_post("/EODChartData", payload)
 
         if not data:
             logger.warning("Zebu EODChartData returned None/empty")
@@ -1449,9 +946,7 @@ class ZebuProvider(MarketProvider):
 
         if isinstance(data, dict):
             if data.get("stat") == "Not_Ok":
-                logger.warning(
-                    f"Zebu EODChartData error: {data.get('emsg', 'unknown')}"
-                )
+                logger.warning("Zebu EODChartData returned no candles")
                 return []
             return self._parse_candles([data])
 
@@ -1763,11 +1258,6 @@ class ZebuProvider(MarketProvider):
 
         return (time.time() - quote_epoch) > cls.QUOTE_STALE_SECONDS
 
-    def _is_stream_stale(self) -> bool:
-        if self._last_tick_at is None:
-            return False
-        return (time.time() - self._last_tick_at) > self.STREAM_STALE_SECONDS
-
     @staticmethod
     def _build_scrip_list(symbols: set[str]) -> str:
         """
@@ -1776,7 +1266,7 @@ class ZebuProvider(MarketProvider):
         Format: "NSE|2885#NSE|11536"  (exchange|token pairs joined by #)
         """
         parts = []
-        for sym in symbols:
+        for sym in sorted(symbols):
             mapping = canonical_to_zebu(sym)
             if mapping:
                 parts.append(f"{mapping['exchange']}|{mapping['token']}")

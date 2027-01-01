@@ -6,7 +6,7 @@ PRICE_UPDATED events via the EventBus. Downstream consumers
 (WebSocket manager, Order Worker, ZeroLoss) subscribe to these events.
 
 Per-user architecture:
-    - No global provider. Worker uses broker_session_manager.get_any_session().
+    - No global provider. Worker uses broker_session_manager.get_market_source().
     - If no sessions exist, the worker idles (no data to stream).
     - When a user connects their broker, a session appears and the
       worker resumes streaming.
@@ -662,7 +662,7 @@ class MarketDataWorker:
                 # Get any available provider session
                 from services.broker_session import broker_session_manager
 
-                provider = broker_session_manager.get_any_session()
+                provider = broker_session_manager.get_market_source()
 
                 if provider is None:
                     now = time.time()
@@ -676,7 +676,7 @@ class MarketDataWorker:
 
                             recovered = await master_session_service.initialize()
                             if recovered:
-                                provider = broker_session_manager.get_any_session()
+                                provider = broker_session_manager.get_market_source()
                                 if provider is not None:
                                     logger.info(
                                         "MarketDataWorker recovered master Zebu session"

@@ -34,6 +34,7 @@ from services.account_deletion_service import (
 from core.event_bus import event_bus, Event, EventType
 from core.admin_runtime_flags import admin_runtime_flags
 from config.settings import settings
+from core.request_user import current_user_id
 from services.email_service import send_registration_received_email
 
 logger = logging.getLogger(__name__)
@@ -293,6 +294,7 @@ async def get_current_user(
 
     await _upsert_user_session(db, user, request, credentials.credentials)
 
+    current_user_id.set(str(user.id))
     return user
 
 
@@ -331,6 +333,7 @@ async def get_current_user_optional(
         if expires_at and datetime.now(timezone.utc) > expires_at:
             return None
 
+    current_user_id.set(str(user.id))
     return user
 
 

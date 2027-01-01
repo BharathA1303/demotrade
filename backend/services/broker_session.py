@@ -6,7 +6,8 @@ Architecture:
     - Providers are created ONLY after successful broker OAuth.
     - Supports Zebu, Alice Blue, and Zerodha.
     - No global provider at app startup.
-    - Market data flows exclusively through user-scoped sessions.
+    - Zebu sessions are private: a Zebu token only ever serves its own user. Others can
+      see prices that were already streamed, through StreamedQuotes, never the session.
 
 Lifecycle:
     1. User completes broker OAuth → routes/broker.py calls
@@ -21,14 +22,18 @@ Lifecycle:
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import select, and_
 
-from database.connection import async_session_factory
+from core.request_user import current_user_id
+from database import connection as database
 from models.broker import BrokerAccount
+from services import zebu_connection
 from services.broker_crypto import decrypt_token, decrypt_json
+from services.zebu_oauth import ZebuNotAvailable, ZebuOAuthError
 
 logger = logging.getLogger(__name__)
 
@@ -38,115 +43,166 @@ MASTER_SESSION_ID = "__master__"
 SUPPORTED_BROKERS = ("zebu", "aliceblue", "zerodha")
 
 
+def _is_private(provider) -> bool:
+    return getattr(provider, "private_session", False) is True
+
+
+class StreamedQuotes:
+    """
+    Read-only view of prices that private sessions have already received.
+
+    Used by background work such as the price sweep and simulated order matching. It
+    makes no broker call, so nobody's token is used on someone else's behalf.
+    """
+
+    def __init__(self, providers: list):
+        self._providers = providers
+
+    async def get_quote(self, symbol: str) -> Optional[dict]:
+        for provider in self._providers:
+            quote = provider._price_cache.get(provider._fmt(symbol))
+            if quote and not provider._is_quote_stale(quote):
+                return quote
+        return None
+
+    async def get_batch_quotes(self, symbols: list[str]) -> dict[str, dict]:
+        quotes = {}
+        for symbol in symbols:
+            quote = await self.get_quote(symbol)
+            if quote:
+                quotes[quote["symbol"]] = quote
+        return quotes
+
+    async def get_rest_quote(self, symbol: str) -> Optional[dict]:
+        return None
+
+    async def get_historical_data(self, symbol: str, period: str = "1mo", interval: str = "1d") -> list:
+        return []
+
+    async def _rest_post(self, route: str, payload: dict):
+        return None
+
+    async def subscribe(self, symbols: list[str]) -> None:
+        return None
+
+    async def health(self):
+        reports = [await p.health() for p in self._providers]
+        return next((r for r in reports if r.status.value == "connected"), reports[0])
+
+
 class BrokerSessionManager:
     """Per-user MarketProvider registry — supports Zebu, Alice Blue, and Zerodha."""
 
     def __init__(self):
-        # user_id → ZebuProvider instance
+        # str(user_id) → provider
         self._sessions: dict[str, object] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
         self._health_task: Optional[asyncio.Task] = None
+        self._background: set[asyncio.Task] = set()
         self._running = False
+
+    def _lock(self, user_id: str) -> asyncio.Lock:
+        return self._locks.setdefault(user_id, asyncio.Lock())
 
     # ── Session CRUD ────────────────────────────────────────────────
 
-    async def create_session(self, user_id: str) -> bool:
+    async def create_session(self, user_id) -> bool:
         """
-        Create and start a ZebuProvider for a user from their stored
-        broker credentials.
+        Start a provider from the user's stored broker link, replacing any running one.
 
         Returns True if the session was created successfully.
         """
-        # Avoid duplicate sessions
-        if user_id in self._sessions:
-            logger.info(
-                f"Session already exists for user {str(user_id)[:8]}..., refreshing"
-            )
-            await self.destroy_session(user_id)
+        user_id = str(user_id)
+        async with self._lock(user_id):
+            await self._stop_session(user_id)
 
-        creds = await self._load_credentials(user_id)
-        if not creds:
-            logger.warning(
-                f"No active broker credentials for user {str(user_id)[:8]}..."
-            )
-            return False
+            creds = await self._load_credentials(user_id)
+            if not creds:
+                logger.warning(f"No active broker credentials for user {user_id[:8]}...")
+                return False
 
-        provider = await self._create_provider(creds)
-        if not provider:
-            return False
+            provider = await self._create_provider(creds)
+            if not provider:
+                return False
 
-        await provider.start()
-        self._sessions[user_id] = provider
+            await provider.start()
+            self._sessions[user_id] = provider
 
-        # Auto-subscribe popular symbols
-        await self._auto_subscribe(provider)
-
+        await self._auto_subscribe(provider, user_id)
         logger.info(
-            f"Broker session CREATED for user {str(user_id)[:8]}... "
+            f"Broker session CREATED for user {user_id[:8]}... "
             f"(total sessions: {len(self._sessions)})"
         )
         return True
 
-    def get_session(self, user_id: str) -> Optional[object]:
-        """Return user's ZebuProvider or None if not connected."""
-        return self._sessions.get(user_id)
+    def get_session(self, user_id) -> Optional[object]:
+        """Return the user's own provider, or None if not connected."""
+        return self._sessions.get(str(user_id))
 
     def get_any_session(self) -> Optional[object]:
         """
-        Return ANY active provider — for system-level tasks
-        (ZeroLoss, MarketDataWorker) where any user's data feed
-        gives correct NSE prices.
+        Return a provider this caller may use.
 
-        Returns None if no sessions exist.
+        The signed-in user's own private session counts. Another user's does not, and
+        background work has no user, so it uses get_market_source() instead.
         """
-        if not self._sessions:
-            return None
-
-        # Always prefer the shared master session when available.
         master = self._sessions.get(MASTER_SESSION_ID)
         if master is not None:
             return master
 
-        # Otherwise return the first available user session.
-        for user_id, provider in self._sessions.items():
-            if user_id == MASTER_SESSION_ID:
-                continue
-            if provider is not None:
-                return provider
-        return None
+        own = self._sessions.get(current_user_id.get() or "")
+        if own is not None:
+            return own
+        return next((p for p in self._sessions.values() if p and not _is_private(p)), None)
+
+    def get_market_source(self) -> Optional[object]:
+        """A usable provider, else prices already streamed by private sessions, else None."""
+        provider = self.get_any_session()
+        if provider is not None:
+            return provider
+        private = [p for p in self._sessions.values() if _is_private(p)]
+        return StreamedQuotes(private) if private else None
 
     def get_all_sessions(self) -> dict[str, object]:
-        """Return all active sessions (for MarketDataWorker iteration)."""
+        """Return all active sessions."""
         return dict(self._sessions)
 
-    async def destroy_session(self, user_id: str) -> bool:
-        """Stop and remove a user's provider."""
+    async def destroy_session(self, user_id, *, only=None) -> bool:
+        """Stop and remove a user's provider. With `only`, just if it is that provider."""
+        user_id = str(user_id)
+        async with self._lock(user_id):
+            if only is not None and self._sessions.get(user_id) is not only:
+                return False
+            return await self._stop_session(user_id)
+
+    async def _stop_session(self, user_id: str) -> bool:
         provider = self._sessions.pop(user_id, None)
-        if provider:
-            try:
-                await provider.stop()
-            except Exception as e:
-                logger.error(
-                    f"Error stopping provider for user {str(user_id)[:8]}...: {e}"
-                )
-            logger.info(
-                f"Broker session DESTROYED for user {str(user_id)[:8]}... "
-                f"(remaining: {len(self._sessions)})"
-            )
-            return True
-        return False
+        if not provider:
+            return False
+        try:
+            await provider.stop()
+        except Exception as e:
+            logger.error(f"Error stopping provider for user {user_id[:8]}...: {e}")
+        logger.info(
+            f"Broker session DESTROYED for user {user_id[:8]}... "
+            f"(remaining: {len(self._sessions)})"
+        )
+        return True
+
+    async def destroy_zebu_session(self, user_id) -> bool:
+        """Stop the user's Zebu feed. A session with another broker keeps running."""
+        provider = self.get_session(user_id)
+        if not _is_private(provider):
+            return False
+        return await self.destroy_session(user_id, only=provider)
 
     def register_session(self, user_id: str, provider) -> None:
-        """
-        Register a pre-authenticated provider under a given user_id.
-        Used by master_session_service to inject the shared Zebu session.
-        The master session uses MASTER_SESSION_ID = '__master__' as user_id.
-        """
+        """Register a provider that is already authenticated, such as a master session."""
         self._sessions[str(user_id)] = provider
-        logger.info(f"BrokerSessionManager: session registered for user_id={user_id}")
 
-    def has_session(self, user_id: str) -> bool:
+    def has_session(self, user_id) -> bool:
         """Check if user has an active provider session."""
-        return user_id in self._sessions
+        return str(user_id) in self._sessions
 
     def session_count(self) -> int:
         """Number of active sessions."""
@@ -170,7 +226,7 @@ class BrokerSessionManager:
 
         Returns number of sessions restored.
         """
-        session = async_session_factory()
+        session = database.async_session_factory()
         try:
             result = await session.execute(
                 select(BrokerAccount).where(
@@ -189,7 +245,10 @@ class BrokerSessionManager:
             for account in accounts:
                 if account.user_id in seen_users:
                     continue
-                if self._is_token_expired(account.token_expiry):
+                # An expired Zebu token may still be renewable
+                if account.broker != zebu_connection.BROKER and self._is_token_expired(
+                    account.token_expiry
+                ):
                     continue
                 seen_users.add(account.user_id)
                 try:
@@ -223,13 +282,49 @@ class BrokerSessionManager:
         for user_id in list(self._sessions.keys()):
             await self.destroy_session(user_id)
 
+    async def check_zebu_sessions(self, interval: float) -> None:
+        """Renew Zebu tokens before the next check and bring back sessions that dropped."""
+        async with database.async_session_factory() as db:
+            await zebu_connection.purge_expired(db)
+            await db.commit()
+            linked = await db.scalars(
+                select(BrokerAccount.user_id).where(
+                    BrokerAccount.broker == zebu_connection.BROKER,
+                    BrokerAccount.auth_method == zebu_connection.OAUTH,
+                    BrokerAccount.is_active.is_(True),
+                )
+            )
+            user_ids = {str(u) for u in linked}
+        user_ids |= {u for u, p in self._sessions.items() if _is_private(p)}
+
+        renew_within = timedelta(seconds=interval) + zebu_connection.CLOCK_SKEW
+        for user_id in user_ids:
+            provider = self.get_session(user_id)
+            try:
+                access = await zebu_connection.get_access(user_id, renew_within=renew_within)
+            except (zebu_connection.ReconnectRequired, ZebuNotAvailable):
+                await self.destroy_zebu_session(user_id)
+                continue
+            except ZebuOAuthError as e:
+                logger.warning(f"Zebu token renewal for user {user_id[:8]}... delayed: {e.code}")
+                continue
+            except Exception as e:
+                logger.error(f"Zebu check failed for user {user_id[:8]}...: {type(e).__name__}")
+                continue
+            if provider is None:
+                await self.create_session(user_id)
+            elif _is_private(provider) and self.get_session(user_id) is provider:
+                await provider.update_token(access.token)
+
     async def _health_loop(self, interval: float) -> None:
         """Periodically verify all active tokens are still valid."""
         try:
             while self._running:
                 await asyncio.sleep(interval)
                 for user_id in list(self._sessions.keys()):
-                    if user_id == MASTER_SESSION_ID:
+                    if user_id == MASTER_SESSION_ID or _is_private(
+                        self._sessions.get(user_id)
+                    ):
                         continue
                     try:
                         await self._check_session_health(user_id)
@@ -237,17 +332,21 @@ class BrokerSessionManager:
                         logger.error(
                             f"Health check failed for user {str(user_id)[:8]}...: {e}"
                         )
+                try:
+                    await self.check_zebu_sessions(interval)
+                except Exception as e:
+                    logger.error(f"Zebu session check failed: {type(e).__name__}")
         except asyncio.CancelledError:
             return
 
     async def _check_session_health(self, user_id: str) -> None:
         """Check if a single user's active broker token is still valid."""
-        session = async_session_factory()
+        session = database.async_session_factory()
         try:
             result = await session.execute(
                 select(BrokerAccount).where(
                     and_(
-                        BrokerAccount.user_id == user_id,
+                        BrokerAccount.user_id == uuid.UUID(str(user_id)),
                         BrokerAccount.broker.in_(SUPPORTED_BROKERS),
                         BrokerAccount.is_active == True,  # noqa: E712
                     )
@@ -282,13 +381,12 @@ class BrokerSessionManager:
         Tries each supported broker in priority order and returns the
         first active, non-expired account found.
         """
-        session = async_session_factory()
+        session = database.async_session_factory()
         try:
-            # Order: zebu → aliceblue → zerodha (prefer whatever is active)
             result = await session.execute(
                 select(BrokerAccount).where(
                     and_(
-                        BrokerAccount.user_id == user_id,
+                        BrokerAccount.user_id == uuid.UUID(str(user_id)),
                         BrokerAccount.broker.in_(SUPPORTED_BROKERS),
                         BrokerAccount.is_active == True,  # noqa: E712
                         BrokerAccount.access_token_enc.isnot(None),
@@ -300,26 +398,23 @@ class BrokerSessionManager:
             
             account = None
             for acc in accounts:
-                if not self._is_token_expired(acc.token_expiry):
+                if acc.broker == zebu_connection.BROKER:
+                    usable = acc.auth_method == zebu_connection.OAUTH  # may be renewable
+                else:
+                    usable = not self._is_token_expired(acc.token_expiry)
+                if usable:
                     account = acc
                     break
-            
+
             if not account:
                 return None
+            if account.broker == zebu_connection.BROKER:
+                return await self._load_zebu_credentials(str(user_id))
 
             session_token = decrypt_token(account.access_token_enc)
             extra = (
                 decrypt_json(account.extra_data_enc) if account.extra_data_enc else {}
             )
-            api_key = extra.get("api_key", "")
-            if account.credentials_enc:
-                try:
-                    from services.broker_crypto import decrypt_json as _decrypt_creds
-
-                    app_creds = _decrypt_creds(account.credentials_enc)
-                    api_key = (app_creds or {}).get("api_key", "") or api_key
-                except Exception:
-                    pass
             return {
                 "alphasync_user_id": account.user_id,
                 "broker": account.broker,
@@ -336,12 +431,44 @@ class BrokerSessionManager:
         finally:
             await session.close()
 
+    async def _load_zebu_credentials(self, user_id: str) -> Optional[dict]:
+        try:
+            access = await zebu_connection.get_access(user_id)
+        except ZebuOAuthError as e:
+            logger.warning(f"Zebu session for user {user_id[:8]}... not started: {e.code}")
+            return None
+
+        async def renew(rejected: str) -> Optional[str]:
+            provider = self.get_session(user_id)
+            try:
+                return (
+                    await zebu_connection.get_access(user_id, rejected_token=rejected)
+                ).token
+            except zebu_connection.ReconnectRequired:
+                # The provider is asking from its own task, so stop it from another one.
+                if _is_private(provider):
+                    task = asyncio.create_task(self.destroy_session(user_id, only=provider))
+                    self._background.add(task)
+                    task.add_done_callback(self._background.discard)
+                return None
+            except ZebuOAuthError:
+                return None
+
+        return {
+            "alphasync_user_id": user_id,
+            "broker": zebu_connection.BROKER,
+            "user_id": access.uid,
+            "broker_user_id": access.actid,
+            "session_token": access.token,
+            "renew_token": renew,
+        }
+
     async def _create_provider(self, creds: dict) -> Optional[object]:
         """Create a provider instance from credentials — dispatches on broker type."""
         try:
             from providers.factory import create_provider
             provider = await create_provider(
-                broker=creds.get("broker", "zebu"),
+                broker=creds["broker"],
                 user_id=creds["alphasync_user_id"],
                 creds=creds,
             )
@@ -350,7 +477,27 @@ class BrokerSessionManager:
             logger.error(f"Failed to create provider: {e}")
             return None
 
-    async def _auto_subscribe(self, provider) -> None:
+    async def _own_symbols(self, user_id: str) -> set[str]:
+        """What this user follows, so their own feed covers it after a (re)start."""
+        from models.order import Order
+        from models.portfolio import Holding, Portfolio
+        from models.watchlist import Watchlist, WatchlistItem
+        from websocket.manager import manager
+
+        symbols = manager.symbols_for_user(user_id)
+        owner = uuid.UUID(user_id)
+        async with database.async_session_factory() as db:
+            for query in (
+                select(WatchlistItem.symbol).join(Watchlist).where(Watchlist.user_id == owner),
+                select(Holding.symbol).join(Portfolio).where(Portfolio.user_id == owner),
+                select(Order.symbol).where(
+                    Order.user_id == owner, Order.status.in_(("OPEN", "PENDING"))
+                ),
+            ):
+                symbols.update(s for s in await db.scalars(query) if s)
+        return symbols
+
+    async def _auto_subscribe(self, provider, user_id: str) -> None:
         """Subscribe popular symbols on a newly created provider."""
         from services.market_data import (
             POPULAR_INDIAN_STOCKS,
@@ -364,6 +511,8 @@ class BrokerSessionManager:
             + [c["symbol"] for c in POPULAR_COMMODITIES]
         )
         try:
+            if _is_private(provider):
+                symbols = list({*symbols, *await self._own_symbols(user_id)})
             await provider.subscribe(symbols)
             logger.info(f"Auto-subscribed {len(symbols)} symbols on new session")
         except Exception as e:

@@ -226,7 +226,9 @@ backend/
 │   ├── portfolio_service.py        #   Portfolio summary with live prices
 │   ├── market_data.py              #   Quote fetching, stock search, ticker data, commodities
 │   ├── algo_engine.py              #   Strategy CRUD + log management
-│   ├── broker_auth.py              #   Zebu OAuth flow, token exchange, QuickAuth
+│   ├── broker_auth.py              #   Alice Blue and Zerodha login flows
+│   ├── zebu_oauth.py               #   Zebu OAuth HTTP client and configuration checks
+│   ├── zebu_connection.py          #   Zebu sign-in attempts, token renewal, disconnect
 │   ├── broker_crypto.py            #   AES-256-GCM encrypt/decrypt for broker tokens
 │   ├── broker_safety.py            #   Broker credential validation
 │   ├── broker_session.py           #   Per-user session manager (singleton)
@@ -485,13 +487,19 @@ Index: `(strategy_id, created_at)`
 | refresh_token_enc | TEXT | nullable, encrypted |
 | token_expiry | TIMESTAMP(TZ) | nullable |
 | is_active | BOOLEAN | default true |
-| extra_data_enc | TEXT | nullable, encrypted JSONB (uid, actid, email) |
+| extra_data_enc | TEXT | nullable, encrypted JSON (uid, actid) |
+| auth_method | VARCHAR(20) | Zebu: `oauth`, or `legacy_cleared` after cleanup |
+| connection_version | INTEGER | goes up on connect and disconnect, late results lose |
+| refresh_lease_id, refresh_lease_until | VARCHAR(36), TIMESTAMP(TZ) | one token renewal at a time |
 | connected_at | TIMESTAMP(TZ) | |
 | last_used_at | TIMESTAMP(TZ) | |
 | updated_at | TIMESTAMP(TZ) | |
 
 Unique constraint: `(user_id, broker)`  
 Index: `(broker, is_active)`
+
+#### `broker_oauth_transactions`
+One row per Zebu sign-in attempt: hashed state and browser secret, return page, connection version, status and a 10-minute expiry. The code and a pending account change are encrypted and removed once used.
 
 #### `futures_orders`
 | Column | Type | Notes |
@@ -607,26 +615,25 @@ BrokerSessionManager (singleton)
 ├── create_session(user_id) → Load encrypted tokens from DB, decrypt, create ZebuProvider, start WebSocket
 ├── destroy_session(user_id) → Stop provider, remove from registry
 ├── get_session(user_id) → Return user's provider or None
-├── get_any_session() → Return ANY active provider (for system tasks)
+├── get_any_session() → A provider this caller may use. Zebu sessions only ever serve their own user
+├── get_market_source() → The above, else prices Zebu sessions already streamed (read-only)
 ├── restore_sessions() → At startup, restore all active sessions from DB
-└── health_check loop → Every 300s, validate token expiry
+└── health_check loop → Every 300s, validate token expiry, renew Zebu tokens, revive dropped Zebu sessions
 ```
 
 ### Zebu OAuth Flow
-1. **Connect**: `GET /api/broker/zebu/connect` → Generate state token (stored in-memory, 10-min TTL), return Zebu login redirect URL
-2. **Callback**: `POST /api/broker/zebu/callback` → Validate state, receive `susertoken` from Zebu redirect, encrypt with AES-256-GCM, upsert `broker_accounts` row, create ZebuProvider session
-3. **Disconnect**: `DELETE /api/broker/zebu/disconnect` → Wipe encrypted tokens, set `is_active=false`, destroy provider session
+OAuth is the only way to connect Zebu. Details and open provider questions: `ZEBU_BROKER.md`.
 
-Alternative auth paths:
-- **QuickAuth**: `POST /api/broker/zebu/login` — Programmatic login with uid/password/factor2
-- **Manual Token**: `POST /api/broker/zebu/manual-token` — Direct token injection (dev/testing)
+1. **Start**: `GET /api/broker/zebu/connect` → Save a 10-minute, single-use attempt tied to user, browser cookie and connection version. Return the MYNT URL
+2. **Callback**: `GET /api/broker/zebu/callback` → Match state and cookie, keep the code encrypted, move the browser to `/broker/zebu/return`
+3. **Complete**: `POST /api/broker/zebu/complete` → Same signed-in user only. Exchange the code once, verify the account with Zebu, store encrypted tokens, start the session
+4. **Disconnect**: `DELETE /api/broker/zebu/disconnect` → Invalidate attempts and renewals in progress, stop the feed, delete tokens, log out at Zebu
 
-### Zebu Provider (WebSocket)
-- **Endpoint**: `wss://go.mynt.in/NorenWSTP/` (Zebu rebranded to MYNT)
-- **Auth**: `jKey` (session token) sent on connection handshake
-- **Reconnection**: Exponential backoff (1s base, 2x factor, 60s max, 50 max attempts)
-- **Heartbeat**: Ping every 30s, expect pong within 10s
-- **Credential Hot-Swap**: `update_credentials()` with lock-based synchronization
+### Zebu Provider
+- **REST**: `https://go.mynt.in/NorenWClientAPI`, `Authorization: Bearer`, documented market-data routes only
+- **WebSocket**: `ZEBU_OAUTH_WS_URL`, `susertoken` login, live only after the `ck` acknowledgement. Blank means no live feed
+- **Recovery**: One task per session, exponential backoff (1s to 60s), each symbol resubscribed once
+- **Isolation**: A user's token never serves another user
 
 ### Symbol Mapping
 Bidirectional translation between AlphaSync canonical format and Zebu format:
@@ -653,7 +660,7 @@ Zebu MYNT WebSocket
 - **User-scoped**: `get_quote(symbol, user_id)` — Uses that user's broker session
 - **System-scoped**: `get_system_quote(symbol)` — Uses any active session (for ZeroLoss, algos)
 - **Safe variants**: `get_quote_safe()`, `get_system_quote_safe()` — Return None instead of raising
-- **Stock search**: Local NSE list (300+ stocks) merged with Zebu SearchScrip API, 5-min cache, top 20 results
+- **Stock search**: Local NSE list (300+ stocks) merged with the connected broker's search where it has one (not Zebu), 5-min cache, top 20 results
 - **Ticker data**: Indices (^NSEI, ^NSEBANK, ^CNXIT, ^BSESN) + 20 popular stocks
 - **Commodities**: MCX/NCDEX commodity prices (GOLD, SILVER, CRUDEOIL, etc.)
 - **EOD Reconciliation**: `market_eod_reconciliation.py` reconciles portfolio values at end-of-day
@@ -1173,12 +1180,14 @@ All state is managed by Zustand stores (14 total across `stores/` and `store/`).
 
 | Action | API Call |
 |--------|---------|
-| `connect()` | GET `/broker/zebu/connect` |
-| `handleCallback(code, state, extra)` | POST `/broker/zebu/callback` |
-| `disconnect()` | DELETE `/broker/zebu/disconnect` |
-| `login(uid, pw, 2fa, apiKey, vendor)` | POST `/broker/zebu/login` |
-| `fetchStatus()` | GET `/broker/status?broker=zebu` |
-| `manualToken(token, uid, actid)` | POST `/broker/zebu/manual-token` |
+| `startZebu(returnTo)` | GET `/broker/zebu/connect`, then leaves for MYNT |
+| `completeZebu(confirm)` | POST `/broker/zebu/complete` |
+| `cancelZebu()` | POST `/broker/zebu/cancel` |
+| `retryZebu()` | POST `/broker/zebu/refresh` |
+| `handleCallback(broker, params)` | POST `/broker/{aliceblue,zerodha}/callback` |
+| `refreshSession(broker)` | POST `/broker/{broker}/refresh` |
+| `disconnect(broker)` | DELETE `/broker/{broker}/disconnect` |
+| `fetchStatus()` | GET `/broker/all-status` |
 
 ### useMarketStore (`store/useMarketStore.js`)
 | State | Type |
@@ -1545,12 +1554,15 @@ SMA Crossover, EMA Crossover, RSI Momentum, MACD Histogram, Bollinger Bands, ADX
 ### Broker
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/broker/zebu/connect` | Get OAuth redirect URL |
-| POST | `/api/broker/zebu/callback` | Handle OAuth callback |
-| DELETE | `/api/broker/zebu/disconnect` | Revoke connection |
-| POST | `/api/broker/zebu/login` | QuickAuth login |
-| GET | `/api/broker/status` | Connection status |
-| POST | `/api/broker/zebu/manual-token` | Manual token injection |
+| GET | `/api/broker/zebu/connect?return_to=` | Start a Zebu sign-in, returns the MYNT URL |
+| GET | `/api/broker/zebu/callback` | Browser redirect from MYNT |
+| POST | `/api/broker/zebu/complete` | Finish the sign-in as the signed-in user |
+| POST | `/api/broker/zebu/cancel` | Abandon the sign-in in progress |
+| POST | `/api/broker/zebu/refresh` | Renew the session |
+| DELETE | `/api/broker/zebu/disconnect` | End the connection |
+| DELETE | `/api/broker/zebu/credentials` | Delete data saved by the old password login |
+| GET | `/api/broker/status`, `/api/broker/all-status` | Connection status |
+| | `POST zebu/{login,manual-token,callback,credentials}` | Removed, answers 410 |
 
 ### Admin
 | Method | Path | Purpose |
@@ -1596,11 +1608,12 @@ SMA Crossover, EMA Crossover, RSI Momentum, MACD Histogram, Bollinger Bands, ADX
 | `BROKER_ENCRYPTION_KEY` | **Yes (no default)** | AES-256-GCM key for broker tokens |
 | `SIMULATION_MODE` | No (default: false) | Allow trading outside market hours |
 | `CORS_ORIGINS` | Hardcoded in compose | Allowed origins JSON array |
-| `ZEBU_WS_URL` | No (default: wss://go.mynt.in/NorenWSTP/) | Zebu WebSocket endpoint |
-| `ZEBU_API_URL` | No (default: https://go.mynt.in/NorenWClientTP) | Zebu REST endpoint |
-| `ZEBU_API_SECRET` | No | Zebu API key |
-| `ZEBU_VENDOR_CODE` | No | Zebu vendor code |
-| `ZEBU_REDIRECT_URI` | Hardcoded to production URL | OAuth redirect |
+| `ZEBU_OAUTH_ENABLED` | No (default: false) | Switches Zebu sign-in on |
+| `ZEBU_OAUTH_CLIENT_ID` | For Zebu | PaperTrade's MYNT OAuth app |
+| `ZEBU_OAUTH_CLIENT_SECRET` | For Zebu | Its secret, server only |
+| `ZEBU_OAUTH_REDIRECT_URI` | For Zebu | Exact callback registered with MYNT |
+| `ZEBU_OAUTH_STATE_CONFIRMED` | For Zebu (default: false) | MYNT is confirmed to return `state` |
+| `ZEBU_OAUTH_WS_URL` | No | OAuth socket address. Blank: no live feed |
 | `GROK_API_KEY` | No | Grok AI API key (AI Mentor feature) |
 | `FIREBASE_CREDENTIALS_JSON` | No | Firebase service account path |
 

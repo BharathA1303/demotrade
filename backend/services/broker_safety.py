@@ -27,8 +27,9 @@ logger = logging.getLogger(__name__)
 # These are the ONLY Zebu API endpoints AlphaSync is allowed to call.
 ALLOWED_ENDPOINTS: list[str] = [
     # Authentication
-    r"/QuickAuth$",
-    r"/UserDetails$",
+    r"/GenAcsTok$",
+    r"/RefreshToken$",
+    r"/ClientDetails$",
     r"/Logout$",
     # Market data (read-only)
     r"/GetQuotes$",
@@ -37,6 +38,8 @@ ALLOWED_ENDPOINTS: list[str] = [
     r"/GetTimePriceSeries$",
     r"/GetOptionChain$",
     r"/TPSeries$",
+    r"/EODChartData$",
+    r"/GetLinkedScrips$",
     r"/GetSecurityInfo$",
     r"/ExchMsg$",
     r"/GetTopList.*$",
@@ -132,7 +135,7 @@ class SafeHttpClient:
 
     Usage:
         client = SafeHttpClient()
-        data = await client.post("https://api.zebull.in/.../QuickAuth", json=payload)
+        data = await client.post("https://go.mynt.in/NorenWClientAPI/GetQuotes", json=payload)
     """
 
     def __init__(self, base_url: Optional[str] = None):

@@ -1,40 +1,15 @@
 """
-Broker Auth Service — Zebu OAuth / API-key login flow.
+Broker Auth Service — Alice Blue and Zerodha connection flows.
 
-Handles the full lifecycle of a per-user broker connection:
-
-    1.  generate_connect_url()   → Build the redirect URL for Zebu login.
+    1.  generate_connect_url()   → Build the redirect URL for the broker login.
     2.  handle_callback()        → Exchange the auth code for an access token.
-    3.  get_active_session()     → Return a decrypted, valid session token.
-    4.  refresh_session()        → Renew an expired token if possible.
-    5.  disconnect()             → Revoke and remove a broker link.
+    3.  refresh_session()        → Renew a session, or ask for a fresh login.
+    4.  disconnect()             → Wipe a broker link.
 
-Zebu Auth Flow (NorenOMS / Zebull API):
-    ┌──────────┐     ┌──────────┐     ┌──────────┐
-    │ Frontend  │────→│ AlphaSync│────→│  Zebu    │
-    │           │     │  Backend │     │  Server  │
-    └──────────┘     └──────────┘     └──────────┘
-         │                │                 │
-         │  1. GET /broker/connect/zebu      │
-         │────────────────→│                 │
-         │  2. Redirect URL │                │
-         │←────────────────│                 │
-         │  3. User logs in at Zebu          │
-         │──────────────────────────────────→│
-         │  4. Redirect back with auth code  │
-         │←──────────────────────────────────│
-         │  5. GET /broker/callback/zebu?code=...
-         │────────────────→│                 │
-         │                 │ 6. POST token exchange
-         │                 │────────────────→│
-         │                 │ 7. access_token  │
-         │                 │←────────────────│
-         │                 │ 8. Encrypt & store
-         │  9. { connected }│                │
-         │←────────────────│                 │
+Zebu is not handled here. It uses OAuth only, see services/zebu_connection.py.
 
 IMPORTANT:
-    - We ONLY use the token for opening a market-data WebSocket.
+    - We ONLY use the token for market data.
     - We NEVER call order-placement or funds-transfer APIs.
     - The token is encrypted at rest (AES-256-GCM).
 """
@@ -61,10 +36,6 @@ from services.broker_crypto import (
 
 logger = logging.getLogger(__name__)
 
-# ── Zebu API endpoints ──────────────────────────────────────────────
-ZEBU_API_BASE = settings.ZEBU_API_URL
-# NOTE: ZEBU_AUTH_URL is now in settings (configurable via .env)
-
 
 def _is_expired(token_expiry: Optional[datetime]) -> bool:
     """
@@ -84,50 +55,12 @@ class BrokerAuthService:
     Manages broker authentication flows.
 
     Broker-agnostic interface; the `broker` parameter selects the
-    concrete implementation (currently only "zebu").
+    concrete implementation.
     """
 
     # ── OAuth state tokens (Redis + in-memory fallback) ─────────────
     _pending_states: dict[str, dict] = {}
     _OAUTH_STATE_TTL = 600  # 10 minutes
-
-    def _zebu_oauth_client_id(self) -> str:
-        """Resolve MYNT OAuth client_id from server env (dev fallback only)."""
-        if settings.ZEBU_OAUTH_CLIENT_ID:
-            return settings.ZEBU_OAUTH_CLIENT_ID
-        vendor = (settings.ZEBU_VENDOR_CODE or "").strip()
-        if not vendor:
-            return ""
-        return vendor if vendor.endswith("_U") else f"{vendor}_U"
-
-    async def _resolve_zebu_oauth_creds(
-        self, db: AsyncSession, user_id: str
-    ) -> tuple[str, str]:
-        """Per-user MYNT OAuth Client ID + Secret from encrypted credentials."""
-        creds = await self._load_app_credentials(db, user_id, "zebu")
-        client_id = ((creds or {}).get("api_key") or "").strip()
-        client_secret = ((creds or {}).get("api_secret") or "").strip()
-        return client_id, client_secret
-
-    @staticmethod
-    def _jwt_payload_sub(token: str) -> str:
-        """Best-effort uid extraction from a JWT access_token."""
-        try:
-            import base64
-
-            parts = token.split(".")
-            if len(parts) < 2:
-                return ""
-            padded = parts[1] + "=" * (-len(parts[1]) % 4)
-            payload = json.loads(base64.urlsafe_b64decode(padded))
-            return (
-                payload.get("uid")
-                or payload.get("sub")
-                or payload.get("user_id")
-                or ""
-            )
-        except Exception:
-            return ""
 
     async def _store_oauth_state(self, state: str, data: dict) -> None:
         payload = {
@@ -178,7 +111,7 @@ class BrokerAuthService:
     # ────────────────────────────────────────────────────────────────
 
     async def generate_connect_url(
-        self, db: AsyncSession, user_id: str, broker: str = "zebu"
+        self, db: AsyncSession, user_id: str, broker: str
     ) -> dict:
         """
         Build the redirect URL for the broker login page.
@@ -193,19 +126,7 @@ class BrokerAuthService:
         }
         await self._store_oauth_state(state, pending)
 
-        if broker == "zebu":
-            client_id, client_secret = await self._resolve_zebu_oauth_creds(db, user_id)
-            if not client_id or not client_secret:
-                raise ValueError(
-                    "MYNT OAuth credentials not configured. "
-                    "Enter your OAuth Client ID and Secret Key from the MYNT portal first."
-                )
-            # Redirect URL is registered in MYNT portal — only client_id in authorize URL.
-            redirect_url = (
-                f"{settings.ZEBU_AUTH_URL}"
-                f"?client_id={quote(client_id, safe='')}"
-            )
-        elif broker == "aliceblue":
+        if broker == "aliceblue":
             creds = await self._load_app_credentials(db, user_id, "aliceblue")
             app_code = (creds or {}).get("api_key") or ""
             if not app_code:
@@ -250,9 +171,6 @@ class BrokerAuthService:
         broker: str,
         auth_code: str,
         state: str,
-        susertoken: str = "",
-        uid: str = "",
-        actid: str = "",
         request_token: str = "",
         fallback_user_id: str = "",
         broker_user_id: str = "",
@@ -270,12 +188,12 @@ class BrokerAuthService:
             if (datetime.now(timezone.utc) - pending["created"]).total_seconds() > self._OAUTH_STATE_TTL:
                 raise ValueError("OAuth state token expired (>10 min)")
             user_id = pending["user_id"]
-            expected_broker = pending.get("broker", "zebu")
+            expected_broker = pending.get("broker")
             if expected_broker != broker:
                 raise ValueError(
                     f"State token broker mismatch: expected {expected_broker}, got {broker}"
                 )
-        elif fallback_user_id and broker in ("zebu", "aliceblue"):
+        elif fallback_user_id and broker == "aliceblue":
             user_id = fallback_user_id
             logger.info(
                 f"OAuth callback using authenticated user (state not echoed) broker={broker}"
@@ -283,13 +201,9 @@ class BrokerAuthService:
         else:
             raise ValueError("Invalid or expired OAuth state token")
 
-        if broker == "zebu":
-            return await self._zebu_callback(
-                db, user_id, broker, auth_code, susertoken, uid, actid
-            )
-        elif broker == "aliceblue":
+        if broker == "aliceblue":
             return await self._aliceblue_callback(
-                db, user_id, auth_code, broker_user_id or uid
+                db, user_id, auth_code, broker_user_id
             )
         elif broker == "zerodha":
             return await self._zerodha_callback(
@@ -297,56 +211,6 @@ class BrokerAuthService:
             )
         else:
             raise ValueError(f"Unsupported broker: {broker}")
-
-    async def _zebu_callback(
-        self,
-        db: AsyncSession,
-        user_id: str,
-        broker: str,
-        auth_code: str,
-        susertoken: str,
-        uid: str,
-        actid: str,
-    ) -> dict:
-        if susertoken:
-            token_data = {
-                "susertoken": susertoken,
-                "uid": uid or "",
-                "actid": actid or uid or "",
-                "stat": "Ok",
-            }
-        else:
-            token_data = await self._zebu_oauth_token_exchange(db, user_id, auth_code)
-            session_token = token_data.get("susertoken") or token_data.get("access_token")
-            if not session_token:
-                token_data = await self._zebu_token_exchange(auth_code, uid=uid, db=db, user_id=user_id)
-                session_token = token_data.get("susertoken") or token_data.get("access_token")
-            if not session_token:
-                raise ValueError(
-                    f"Zebu token exchange failed: {token_data.get('emsg', 'unknown error')}"
-                )
-            token_data["susertoken"] = session_token
-
-        session_token = token_data["susertoken"]
-        broker_user_id = (
-            token_data.get("actid")
-            or token_data.get("uid")
-            or self._jwt_payload_sub(session_token)
-            or ""
-        )
-        extra = {
-            "uid": token_data.get("uid") or broker_user_id,
-            "actid": token_data.get("actid") or broker_user_id,
-            "brkname": token_data.get("brkname", "ZEBU"),
-            "email": token_data.get("email", ""),
-            "access_token": token_data.get("access_token", ""),
-            "refresh_token": token_data.get("refresh_token", ""),
-        }
-        await self._upsert_broker_account(
-            db, user_id, broker, broker_user_id, encrypt_token(session_token), extra
-        )
-        logger.info(f"Zebu connected: user={str(user_id)[:8]} broker_user={broker_user_id}")
-        return {"success": True, "broker": broker, "broker_user_id": broker_user_id}
 
     async def _aliceblue_callback(
         self, db: AsyncSession, user_id: str, auth_code: str, alice_user_id: str = ""
@@ -708,7 +572,10 @@ class BrokerAuthService:
                 last_used_at=datetime.now(timezone.utc),
             )
             db.add(account)
-        # Deactivate any other broker accounts for this user
+        # One active broker per user: a Zebu link is removed, the others are paused
+        from services import zebu_connection
+
+        await zebu_connection.forget(db, user_id)
         await db.execute(
             update(BrokerAccount)
             .where(
@@ -761,8 +628,6 @@ class BrokerAuthService:
         Save (or update) a user's own broker app credentials.
 
         `fields` is broker-specific:
-          - Zebu: api_key, api_secret, client_id, factor2 (DOB/PAN, optional),
-            trading_password (optional — enables zero-click daily refresh).
           - Alice Blue: api_key, api_secret, client_id, totp_secret (optional),
             trading_password (optional), algo_id (optional, unused).
         `client_id` and `display_name` are not secret and are written to
@@ -774,15 +639,12 @@ class BrokerAuthService:
         if not cleaned:
             raise ValueError("No credential fields provided")
 
-        if broker in ("zebu", "aliceblue", "zerodha"):
-            if not cleaned.get("api_key"):
-                raise ValueError("App Key is required")
-            if broker in ("aliceblue", "zerodha") and not cleaned.get("api_secret"):
-                raise ValueError("App Key and Secret Key are both required")
-            if broker == "zebu" and not cleaned.get("trading_password"):
-                raise ValueError("Trading Password is required for Zebu API login")
-            if broker == "zebu" and not cleaned.get("factor2"):
-                raise ValueError("Date of Birth / PAN is required for Zebu API login")
+        if broker not in ("aliceblue", "zerodha"):
+            raise ValueError(f"{broker} does not use saved credentials")
+        if not cleaned.get("api_key"):
+            raise ValueError("App Key is required")
+        if not cleaned.get("api_secret"):
+            raise ValueError("App Key and Secret Key are both required")
 
         plaintext_updates = {
             col: cleaned.pop(key)
@@ -863,9 +725,7 @@ class BrokerAuthService:
         api_key = creds.get("api_key", "")
         preview = f"****{api_key[-4:]}" if len(api_key) >= 4 else ("****" if api_key else None)
         can_quickauth = False
-        if broker == "zebu":
-            can_quickauth = bool(creds.get("trading_password") and creds.get("factor2"))
-        elif broker == "aliceblue":
+        if broker == "aliceblue":
             can_quickauth = bool(creds.get("trading_password") and creds.get("totp_secret"))
         return {
             "configured": True,
@@ -873,105 +733,6 @@ class BrokerAuthService:
             "api_key_preview": preview,
             "can_quickauth": can_quickauth,
         }
-
-    # ────────────────────────────────────────────────────────────────
-    # 3. Get Active Session Token
-    # ────────────────────────────────────────────────────────────────
-
-    async def get_active_session(
-        self, db: AsyncSession, user_id: str, broker: str = "zebu"
-    ) -> Optional[dict]:
-        """
-        Retrieve an active, decrypted session for opening WebSocket.
-
-        Returns:
-            {
-                "user_id": str,           # Zebu user ID
-                "session_token": str,     # Decrypted susertoken
-                "broker_user_id": str,
-                "extra": dict,
-            }
-            or None if no active connection.
-        """
-        result = await db.execute(
-            select(BrokerAccount).where(
-                and_(
-                    BrokerAccount.user_id == user_id,
-                    BrokerAccount.broker == broker,
-                    BrokerAccount.is_active == True,  # noqa: E712
-                )
-            )
-        )
-        account = result.scalar_one_or_none()
-        if not account:
-            return None
-
-        # Check token expiry
-        if _is_expired(account.token_expiry):
-            logger.warning(
-                f"Broker token expired for user={str(user_id)[:8]} broker={broker}"
-            )
-            # Try refresh if we have a refresh token
-            refreshed = await self._try_refresh(db, account)
-            if not refreshed:
-                account.is_active = False
-                await db.flush()
-                return None
-
-        try:
-            session_token = decrypt_token(account.access_token_enc)
-            extra = (
-                decrypt_json(account.extra_data_enc) if account.extra_data_enc else {}
-            )
-        except Exception as e:
-            logger.error(f"Token decryption failed for user={str(user_id)[:8]}: {e}")
-            account.is_active = False
-            await db.flush()
-            return None
-
-        # Update last used
-        account.last_used_at = datetime.now(timezone.utc)
-        await db.flush()
-
-        return {
-            "user_id": extra.get("uid", account.broker_user_id),
-            "session_token": session_token,
-            "broker_user_id": account.broker_user_id,
-            "extra": extra,
-        }
-
-    # ────────────────────────────────────────────────────────────────
-    # 4. Get Any Active Session (for system-level WebSocket)
-    # ────────────────────────────────────────────────────────────────
-
-    async def get_any_active_session(
-        self, db: AsyncSession, broker: str = "zebu"
-    ) -> Optional[dict]:
-        """
-        Retrieve ANY active broker session — used for the global
-        market-data WebSocket connection.
-
-        The system only needs ONE valid session to stream prices.
-        All users share the same price feed.
-
-        Returns same shape as get_active_session() or None.
-        """
-        result = await db.execute(
-            select(BrokerAccount)
-            .where(
-                and_(
-                    BrokerAccount.broker == broker,
-                    BrokerAccount.is_active == True,  # noqa: E712
-                )
-            )
-            .order_by(BrokerAccount.last_used_at.desc())
-            .limit(1)
-        )
-        account = result.scalar_one_or_none()
-        if not account:
-            return None
-
-        return await self.get_active_session(db, account.user_id, broker)
 
     # ────────────────────────────────────────────────────────────────
     # 5. Disconnect / clear saved credentials
@@ -1016,7 +777,7 @@ class BrokerAuthService:
         return True
 
     async def disconnect(
-        self, db: AsyncSession, user_id: str, broker: str = "zebu"
+        self, db: AsyncSession, user_id: str, broker: str
     ) -> bool:
         """
         Disconnect a broker account: wipe tokens and deactivate.
@@ -1049,7 +810,7 @@ class BrokerAuthService:
     # ────────────────────────────────────────────────────────────────
 
     async def get_status(
-        self, db: AsyncSession, user_id: str, broker: str = "zebu"
+        self, db: AsyncSession, user_id: str, broker: str
     ) -> dict:
         """Return the connection status for a user's broker account."""
         result = await db.execute(
@@ -1082,341 +843,6 @@ class BrokerAuthService:
             ),
         }
 
-    # ════════════════════════════════════════════════════════════════
-    # PRIVATE — Zebu-specific methods
-    # ════════════════════════════════════════════════════════════════
-
-    def _resolve_zebu_vendor_code(
-        self, uid: str, custom_vc: Optional[str] = None, api_key: Optional[str] = None
-    ) -> str:
-        """
-        Resolve the vendor code for a Zebu account.
-        1. If a custom vendor code is explicitly provided (and doesn't look like an OAuth secret), use that.
-        2. If the user's api_key matches the server-level credentials, or the UID matches the master user,
-           fall back to settings.ZEBU_VENDOR_CODE.
-        3. Otherwise, fall back to the user's own UID (Zebu default for individual accounts).
-        """
-        uid = (uid or "").strip()
-        
-        # If custom_vc is set and doesn't look like an OAuth secret (typically > 20 chars)
-        if custom_vc and custom_vc.strip():
-            vc_clean = custom_vc.strip()
-            if len(vc_clean) <= 20:
-                return vc_clean
-                
-        is_master = False
-        if api_key and settings.ZEBU_API_SECRET and api_key.strip() == settings.ZEBU_API_SECRET.strip():
-            is_master = True
-        if api_key and settings.ZEBU_API_KEY and api_key.strip() == settings.ZEBU_API_KEY.strip():
-            is_master = True
-            
-        if is_master and settings.ZEBU_VENDOR_CODE:
-            return settings.ZEBU_VENDOR_CODE.strip()
-            
-        return uid
-
-    async def _zebu_oauth_token_exchange(
-        self, db: AsyncSession, user_id: str, auth_code: str
-    ) -> dict:
-        """
-        Exchange MYNT OAuth authorization code via GenAcsTok.
-
-        Checksum: SHA-256(client_id + secret_key + code)
-        Uses per-user credentials from MYNT portal.
-        """
-        import hashlib
-
-        client_id, client_secret = await self._resolve_zebu_oauth_creds(db, user_id)
-        if not client_id or not client_secret:
-            client_id = self._zebu_oauth_client_id()
-            client_secret = settings.ZEBU_API_SECRET or settings.ZEBU_API_KEY or ""
-        if not client_id or not client_secret or not auth_code:
-            return {"emsg": "Missing MYNT OAuth client_id, secret, or auth code"}
-
-        checksum = hashlib.sha256(
-            f"{client_id}{client_secret}{auth_code}".encode()
-        ).hexdigest()
-        payload = json.dumps({"code": auth_code, "checksum": checksum})
-        jdata = f"jData={payload}"
-        headers = {"Content-Type": "text/plain"}
-        url = "https://go.mynt.in/NorenWClientAPI/GenAcsTok"
-
-        try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                logger.info(f"Zebu OAuth GenAcsTok → {url}")
-                resp = await client.post(url, data=jdata, headers=headers)
-                if resp.status_code != 200:
-                    return {"emsg": f"HTTP {resp.status_code}: {resp.text[:200]}"}
-                if not resp.text or not resp.text.strip():
-                    return {"emsg": "Empty response from GenAcsTok"}
-                data = resp.json()
-                if data.get("stat") == "Ok" or data.get("susertoken") or data.get("access_token"):
-                    logger.info("Zebu OAuth token exchange successful")
-                    return data
-                return {"emsg": data.get("emsg", str(data))}
-        except Exception as e:
-            logger.warning(f"Zebu OAuth GenAcsTok error: {e}")
-            return {"emsg": str(e)}
-
-    async def _zebu_token_exchange(
-        self, auth_code: str, uid: str = "", db: Optional[AsyncSession] = None, user_id: str = ""
-    ) -> dict:
-        """
-        Exchange a Zebu auth code for an access token.
-
-        Calls Zebu's NorenAPI QuickAuth endpoint.
-        The `uid` is the Zebu user ID (per-user, NOT a global setting).
-        If uid is empty, uses auth_code as both uid and pwd (some flows).
-        """
-        try:
-            import hashlib
-
-            # uid comes from the redirect params or the auth_code itself
-            zebu_uid = uid or auth_code
-
-            # Load credentials if db and user_id are provided
-            custom_vc = None
-            api_key = None
-            if db and user_id:
-                creds = await self._load_app_credentials(db, user_id, "zebu")
-                if creds:
-                    custom_vc = creds.get("vendor_code") or creds.get("api_secret") or ""
-                    api_key = creds.get("api_key")
-
-            # Build appkey: SHA-256 of "uid|api_secret"
-            # Use api_key from credentials if available; otherwise fall back to global ZEBU_API_SECRET
-            _api_secret = api_key or settings.ZEBU_API_SECRET or settings.ZEBU_API_KEY
-            appkey_raw = f"{zebu_uid}|{_api_secret}"
-            appkey = hashlib.sha256(appkey_raw.encode()).hexdigest()
-
-            # Resolve vendor code
-            vc = self._resolve_zebu_vendor_code(
-                uid=zebu_uid,
-                custom_vc=custom_vc,
-                api_key=_api_secret
-            )
-
-            payload = {
-                "apkversion": "1.0.0",
-                "uid": zebu_uid,
-                "pwd": auth_code,  # In OAuth flow this is the received code
-                "factor2": "",
-                "vc": vc,
-                "appkey": appkey,
-                "imei": "alphasync",
-                "source": "API",
-            }
-
-            # Zebu expects jData= form-encoded, NOT JSON body
-            jdata = "jData=" + json.dumps(payload)
-            headers = {"Content-Type": "application/x-www-form-urlencoded"}
-
-            _FALLBACK_HOSTS = [
-                "https://go.mynt.in/NorenWClientTP",
-                settings.ZEBU_API_URL,
-            ]
-            seen: set[str] = set()
-            hosts = []
-            for h in _FALLBACK_HOSTS:
-                h = (h or "").rstrip("/")
-                if not h or "api.zebull.in" in h:
-                    continue
-                if h not in seen:
-                    seen.add(h)
-                    hosts.append(h)
-            if not hosts:
-                hosts = ["https://go.mynt.in/NorenWClientTP"]
-
-            data = None
-            last_error = None
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                for host in hosts:
-                    url = f"{host}/QuickAuth"
-                    try:
-                        logger.info(f"Zebu QuickAuth (OAuth) → {url} uid={zebu_uid}")
-                        resp = await client.post(url, data=jdata, headers=headers)
-                        if resp.status_code != 200:
-                            last_error = f"HTTP {resp.status_code} from {host}"
-                            logger.warning(f"Zebu QuickAuth {last_error}")
-                            continue
-                        if not resp.text or not resp.text.strip():
-                            raise ValueError(
-                                "Server returned empty response. "
-                                "Check Vendor Code and App Key in MYNT portal."
-                            )
-                        data = resp.json()
-                        break
-                    except httpx.TimeoutException:
-                        last_error = f"Timeout connecting to {host}"
-                        logger.warning(f"Zebu QuickAuth timeout: {host}")
-                        continue
-                    except httpx.ConnectError as e:
-                        last_error = f"Cannot reach {host}: {e}"
-                        logger.warning(f"Zebu QuickAuth connect error: {host} — {e}")
-                        continue
-
-            if data is None:
-                return {"emsg": last_error or "Cannot reach MYNT API (go.mynt.in)"}
-
-            if data.get("stat") == "Ok" or data.get("susertoken"):
-                logger.info("Zebu token exchange successful")
-                return data
-            else:
-                logger.error(f"Zebu token exchange failed: {data}")
-                return data
-
-        except Exception as e:
-            logger.error(f"Zebu token exchange error: {e}", exc_info=True)
-            return {"emsg": str(e)}
-
-    async def _try_refresh(self, db: AsyncSession, account: BrokerAccount) -> bool:
-        """
-        Attempt to refresh an expired token.
-
-        Zebu's NorenOMS does not provide a standard refresh flow;
-        tokens are valid for one trading session (~8 hours).
-        Users must re-authenticate daily.
-
-        This method is a placeholder for brokers that DO support
-        refresh tokens (e.g. Angel, Fyers).
-        """
-        if not account.refresh_token_enc:
-            return False
-
-        # Placeholder — implement per-broker refresh logic here
-        logger.info(
-            f"Token refresh not supported for broker={account.broker}, "
-            f"user must re-authenticate"
-        )
-        return False
-
-    async def _zebu_quickauth_call(self, payload: dict) -> dict:
-        """
-        POST a built QuickAuth payload to Zebu/MYNT, trying the configured
-        host then known fallbacks. Pure HTTP — caller builds the payload
-        (uid/pwd/factor2/vc/appkey) and stores the resulting token.
-
-        Returns the parsed response dict. Raises ValueError on failure.
-        """
-        _FALLBACK_HOSTS = [
-            "https://go.mynt.in/NorenWClientTP",
-            settings.ZEBU_API_URL,
-        ]
-        seen = set()
-        hosts = []
-        for h in _FALLBACK_HOSTS:
-            h = (h or "").rstrip("/")
-            if not h or "api.zebull.in" in h:
-                continue
-            if h not in seen:
-                seen.add(h)
-                hosts.append(h)
-        if not hosts:
-            hosts = ["https://go.mynt.in/NorenWClientTP"]
-
-        jdata = "jData=" + json.dumps(payload)
-        headers = {"Content-Type": "application/x-www-form-urlencoded"}
-        data = None
-        last_error = None
-
-        async with httpx.AsyncClient(timeout=12.0) as client:
-            for host in hosts:
-                url = f"{host}/QuickAuth"
-                try:
-                    logger.info(f"Zebu QuickAuth → {url} uid={payload.get('uid')}")
-                    resp = await client.post(url, data=jdata, headers=headers)
-
-                    if resp.status_code != 200:
-                        body_preview = resp.text[:300] if resp.text else "(empty)"
-                        logger.error(
-                            f"Zebu QuickAuth HTTP {resp.status_code} from {host}: {body_preview}"
-                        )
-                        last_error = f"Zebu API returned HTTP {resp.status_code}"
-                        continue
-
-                    if not resp.text or not resp.text.strip():
-                        logger.error(
-                            f"Zebu QuickAuth: EMPTY response from {host}. "
-                            "Check Vendor Code / App Key."
-                        )
-                        raise ValueError(
-                            "Server returned empty response. "
-                            "Check Vendor Code and App Key in MYNT portal."
-                        )
-
-                    data = resp.json()
-                    break  # success — got a JSON response
-
-                except httpx.TimeoutException:
-                    logger.warning(f"Zebu QuickAuth timeout: {host}")
-                    last_error = f"Timeout connecting to {host}"
-                    continue
-                except httpx.ConnectError as e:
-                    logger.warning(f"Zebu QuickAuth connect error: {host} — {e}")
-                    last_error = f"Cannot reach {host}"
-                    continue
-
-        if data is None:
-            raise ValueError(
-                last_error
-                or "Cannot reach MYNT API (go.mynt.in). Check your App Key and server network."
-            )
-
-        if data.get("stat") != "Ok" and not data.get("susertoken"):
-            error_msg = data.get("emsg", "Authentication failed")
-            logger.error(f"Zebu QuickAuth failed: {error_msg}")
-            raise ValueError(f"Zebu login failed: {error_msg}")
-
-        return data
-
-    async def _zebu_quickauth_headless(
-        self, client_id: str, api_key: str, api_secret: str, password: str, factor2: str
-    ) -> dict:
-        """
-        Headless Zebu QuickAuth using saved credentials — zero browser
-        interaction. `api_secret` here is the saved App Key used to build
-        the appkey hash (Zebu's QuickAuth has no separate "secret" field —
-        the App Key itself is the secret material).
-        """
-        import hashlib
-
-        uid = (client_id or "").strip()
-        pwd = (password or "").strip()
-        dob_or_pan = (factor2 or "").strip()
-        api_key = (api_key or "").strip()
-        api_secret = (api_secret or "").strip()
-        if not uid or not api_key or not pwd or not dob_or_pan:
-            raise ValueError(
-                "Headless refresh needs a saved Zebu User ID, App Key, "
-                "Trading Password, and DOB/PAN."
-            )
-
-        # QuickAuth appkey uses the MYNT App Key (saved as api_key), not the OAuth secret.
-        appkey = hashlib.sha256(f"{uid}|{api_key or api_secret}".encode()).hexdigest()
-        pwd_hash = hashlib.sha256(pwd.encode()).hexdigest()
-
-        # vendor_code is per-user (saved as api_secret field when the user fills
-        # the credential form). Global ZEBU_VENDOR_CODE is only the server-level
-        # fallback for the admin/demo account — never override a per-user vc.
-        vendor_code_to_use = self._resolve_zebu_vendor_code(
-            uid=uid,
-            custom_vc=api_secret,
-            api_key=api_key
-        )
-        logger.debug(
-            f"Zebu headless QuickAuth: uid={uid} vc={vendor_code_to_use}"
-        )
-        payload = {
-            "apkversion": "1.0.0",
-            "uid": uid,
-            "pwd": pwd_hash,
-            "factor2": dob_or_pan,
-            "vc": vendor_code_to_use,
-            "appkey": appkey,
-            "imei": "alphasync",
-            "source": "API",
-        }
-        return await self._zebu_quickauth_call(payload)
 
     # ────────────────────────────────────────────────────────────────
     # 8. Refresh — zero-click when a password was saved, else redirect
@@ -1426,8 +852,8 @@ class BrokerAuthService:
         """
         Refresh a broker connection for the day.
 
-        If the user saved their trading password (+ DOB/PAN for Zebu, or
-        + TOTP secret for Alice Blue) when connecting, re-authenticate
+        If the user saved their trading password (+ TOTP secret for
+        Alice Blue) when connecting, re-authenticate
         headlessly server-side — zero browser interaction. A saved-password
         failure is surfaced directly (it means the password needs updating,
         not a silent fallback). Otherwise, fall back to a one-click OAuth
@@ -1445,31 +871,6 @@ class BrokerAuthService:
             client_id = account.broker_user_id or ""
         if not client_id:
             client_id = (creds.get("client_id") or "").strip()
-
-        if broker == "zebu" and creds.get("trading_password") and creds.get("factor2"):
-            # Pass saved vendor_code explicitly as api_secret so _zebu_quickauth_headless
-            # can use it for the vc field (api_secret slot is repurposed here because
-            # Zebu QuickAuth has no OAuth secret — vendor_code is the per-user discriminator).
-            saved_vendor_code = creds.get("vendor_code") or creds.get("api_secret") or ""
-            try:
-                data = await self._zebu_quickauth_headless(
-                    client_id, creds.get("api_key", ""), saved_vendor_code,
-                    creds["trading_password"], creds["factor2"],
-                )
-            except ValueError:
-                raise
-            session_token = data["susertoken"]
-            broker_user_id = data.get("actid") or data.get("uid") or client_id
-            extra = {
-                "uid": data.get("uid", client_id),
-                "actid": data.get("actid", client_id),
-                "brkname": data.get("brkname", "ZEBU"),
-            }
-            await self._upsert_broker_account(
-                db, user_id, broker, broker_user_id, encrypt_token(session_token), extra
-            )
-            logger.info(f"Zebu headless refresh OK: user={str(user_id)[:8]}")
-            return {"success": True, "reauth_required": False, "broker": broker, "broker_user_id": broker_user_id}
 
         if broker == "aliceblue" and creds.get("trading_password") and creds.get("totp_secret"):
             session_token = await self._aliceblue_auto_authenticate(
@@ -1489,20 +890,6 @@ class BrokerAuthService:
         if status.get("connected"):
             return {"success": True, "reauth_required": False, "broker": broker, "message": "Session still valid"}
 
-        # Zebu API-only accounts cannot use the MYNT OAuth web login page.
-        # Skip browser OAuth unless an OAuth secret was explicitly saved.
-        if broker == "zebu" and not creds.get("api_secret"):
-            return {
-                "success": False,
-                "reauth_required": True,
-                "oauth_blocked": True,
-                "broker": broker,
-                "message": (
-                    "Enter your Trading Password and Date of Birth / PAN to connect. "
-                    "API-only MYNT accounts cannot use browser OAuth login."
-                ),
-            }
-
         connect_data = await self.generate_connect_url(db, user_id, broker)
         return {
             "success": False,
@@ -1512,163 +899,6 @@ class BrokerAuthService:
             "state": connect_data["state"],
             "message": "Session expired — login required",
         }
-
-    # ────────────────────────────────────────────────────────────────
-    # 7. Direct Login (QuickAuth — no vendor SSO redirect needed)
-    # ────────────────────────────────────────────────────────────────
-
-    async def direct_login(
-        self,
-        db: AsyncSession,
-        user_id: str,
-        zebu_uid: str,
-        password: str,
-        totp: str = "",
-        api_key: str = "",
-        vendor_code: str = "",
-    ) -> dict:
-        """
-        Authenticate directly via Zebu's QuickAuth API.
-
-        This is the standard login method when vendor SSO redirect
-        is unavailable. The user provides their Zebu credentials
-        (User ID, Password, TOTP) and we exchange them for a session token.
-
-        Returns: { "success": True, "broker_user_id": str }
-        Raises: ValueError on authentication failure.
-        """
-        import hashlib
-
-        # Refresh UX: if the caller left api_key/vendor_code blank (e.g. the
-        # quick "Refresh" action), reuse whatever the user saved last time
-        # instead of asking them to re-type it.
-        saved_creds = None
-        if not api_key or not vendor_code:
-            saved_creds = await self._load_app_credentials(db, user_id, "zebu")
-
-        effective_api_key = (api_key or (saved_creds or {}).get("api_key", "")).strip()
-        # vendor_code is per-user — saved explicitly by the user in the credential form.
-        # Do NOT fall through to the global ZEBU_VENDOR_CODE unless truly nothing is saved,
-        # because mixing account A's vc with account B's uid causes a 400/auth-failed.
-        effective_vendor_code = (
-            vendor_code
-            or (saved_creds or {}).get("vendor_code", "")
-            or (saved_creds or {}).get("api_secret", "")
-        ).strip()
-
-        # Build appkey: SHA-256 of "uid|api_key"
-        # api_key priority: user-provided api_key > saved api_key > server ZEBU_API_SECRET > ZEBU_API_KEY
-        _api_secret = effective_api_key or settings.ZEBU_API_SECRET or settings.ZEBU_API_KEY
-        if not _api_secret:
-            raise ValueError(
-                "API Key is required. Get it from MYNT portal → "
-                "Client Code → API Key."
-            )
-        appkey_raw = f"{zebu_uid}|{_api_secret}"
-        appkey = hashlib.sha256(appkey_raw.encode()).hexdigest()
-
-        # Hash the password: SHA-256
-        pwd_hash = hashlib.sha256(password.encode()).hexdigest()
-
-        # Resolve effective vendor code: per-user value > global setting > uid fallback
-        vc = self._resolve_zebu_vendor_code(
-            uid=zebu_uid,
-            custom_vc=effective_vendor_code,
-            api_key=effective_api_key
-        )
-        logger.info(
-            f"Zebu direct_login: uid={zebu_uid} vc={vc} "
-            f"api_key_set={bool(effective_api_key)}"
-        )
-        payload = {
-            "apkversion": "1.0.0",
-            "uid": zebu_uid,
-            "pwd": pwd_hash,
-            "factor2": totp,
-            "vc": vc,
-            "appkey": appkey,
-            "imei": "alphasync",
-            "source": "API",
-        }
-
-        data = await self._zebu_quickauth_call(payload)
-
-        # ── Success — store token ───────────────────────────────────
-        session_token = data["susertoken"]
-        broker_user_id = data.get("actid", data.get("uid", zebu_uid))
-
-        access_token_enc = encrypt_token(session_token)
-        extra = {
-            "uid": data.get("uid", zebu_uid),
-            "actid": data.get("actid", zebu_uid),
-            "brkname": data.get("brkname", "ZEBU"),
-            "email": data.get("email", ""),
-        }
-
-        # Upsert broker account
-        result = await db.execute(
-            select(BrokerAccount).where(
-                and_(
-                    BrokerAccount.user_id == user_id,
-                    BrokerAccount.broker == "zebu",
-                )
-            )
-        )
-        account = result.scalar_one_or_none()
-
-        if account:
-            account.access_token_enc = access_token_enc
-            account.broker_user_id = broker_user_id
-            account.extra_data_enc = encrypt_json(extra)
-            account.is_active = True
-            account.token_expiry = datetime.now(timezone.utc) + timedelta(hours=8)
-            account.last_used_at = datetime.now(timezone.utc)
-        else:
-            account = BrokerAccount(
-                user_id=user_id,
-                broker="zebu",
-                broker_user_id=broker_user_id,
-                access_token_enc=access_token_enc,
-                extra_data_enc=encrypt_json(extra),
-                is_active=True,
-                token_expiry=datetime.now(timezone.utc) + timedelta(hours=8),
-                connected_at=datetime.now(timezone.utc),
-                last_used_at=datetime.now(timezone.utc),
-            )
-            db.add(account)
-
-        # Persist whichever app credentials were actually supplied this time
-        # (explicit user input takes priority) so "Refresh" never needs them
-        # re-typed.
-        new_creds = {k: v for k, v in {"api_key": api_key, "vendor_code": vendor_code}.items() if v}
-        if new_creds:
-            existing_creds = (saved_creds or {})
-            account.credentials_enc = encrypt_json({**existing_creds, **new_creds})
-
-        # Deactivate any other broker accounts for this user
-        await db.execute(
-            update(BrokerAccount)
-            .where(
-                and_(
-                    BrokerAccount.user_id == user_id,
-                    BrokerAccount.broker != "zebu",
-                )
-            )
-            .values(is_active=False)
-        )
-        await db.flush()
-
-        logger.info(
-            f"Zebu direct login successful: user={str(user_id)[:8]} "
-            f"broker_user={broker_user_id}"
-        )
-
-        return {
-            "success": True,
-            "broker": "zebu",
-            "broker_user_id": broker_user_id,
-        }
-
 
 # ── Module-level singleton ──────────────────────────────────────────
 broker_auth_service = BrokerAuthService()

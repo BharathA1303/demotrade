@@ -11,6 +11,7 @@ import { BROKERS } from "../components/broker/brokerMeta";
 import AddBrokerAccountModal from "../components/broker/AddBrokerAccountModal";
 import BrokerLogo from "../components/broker/BrokerLogo";
 import PlugScene from "../components/broker/PlugScene";
+import { ZEBU_INTRO, useZebuSignIn, zebuView } from "../components/broker/zebu";
 import { PaperWaves } from "../components/auth/LoginScenery";
 import "../styles/login.css";
 import "../styles/broker-select.css";
@@ -62,6 +63,9 @@ export default function BrokerSelectPage() {
   const refreshSession = useBrokerStore((s) => s.refreshSession);
   const storeOAuthContext = useBrokerStore((s) => s.storeOAuthContext);
   const clearCredentials = useBrokerStore((s) => s.clearCredentials);
+  const zebu = useBrokerStore((s) => s.brokers.zebu);
+  const deleteOldZebuData = useBrokerStore((s) => s.deleteOldZebuData);
+  const zebuSignIn = useZebuSignIn("onboarding");
 
   useEffect(() => {
     (async () => {
@@ -79,7 +83,7 @@ export default function BrokerSelectPage() {
       return;
     }
     const brokerDef = BROKERS.find((b) => b.id === selectedBroker);
-    if (!brokerDef || !brokerDef.active || !brokerDef.broker) {
+    if (!brokerDef?.active || !brokerDef.requiresCredentials) {
       setCredentialsConfigured(false);
       return;
     }
@@ -101,11 +105,6 @@ export default function BrokerSelectPage() {
   const quickConnect = async (brokerDef) => {
     try {
       const result = await refreshSession(brokerDef.broker);
-      if (result.reauth_required && result.oauth_blocked) {
-        toast.error(result.message || `Update your ${brokerDef.name} credentials to connect.`);
-        openCredentialsModal(brokerDef);
-        return;
-      }
       if (result.reauth_required && result.redirect_url) {
         storeOAuthContext(brokerDef.broker, result.state);
         window.location.href = result.redirect_url;
@@ -126,19 +125,15 @@ export default function BrokerSelectPage() {
     if (!selectedBroker) return;
     const brokerDef = BROKERS.find((b) => b.id === selectedBroker);
     if (!brokerDef || !brokerDef.active) return;
+    if (brokerDef.broker === "zebu") {
+      await zebuSignIn.start();
+      return;
+    }
 
     if (brokerDef.requiresCredentials) {
       const status = await fetchCredentialsStatus(brokerDef.broker);
       setCredentialsConfigured(Boolean(status?.configured));
       if (!status?.configured) {
-        openCredentialsModal(brokerDef);
-        return;
-      }
-      if (brokerDef.broker === "zebu" && !status?.can_quickauth) {
-        toast(
-          "Your saved Zebu keys need a Trading Password and DOB/PAN for API login. Please update them.",
-          { icon: "ℹ️" }
-        );
         openCredentialsModal(brokerDef);
         return;
       }
@@ -162,6 +157,15 @@ export default function BrokerSelectPage() {
     }
   };
 
+  const handleDeleteOldZebu = async () => {
+    try {
+      await deleteOldZebuData();
+      toast.success("Your old Zebu login details are deleted.");
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
   const handleConnected = () => {
     setAddBrokerModal(null);
     localStorage.setItem("alphasync_onboarded", "1");
@@ -179,6 +183,11 @@ export default function BrokerSelectPage() {
   }, []);
 
   const chosen = READY.find((b) => b.id === selectedBroker) || null;
+  const isZebu = chosen?.broker === "zebu";
+  const busy = brokerLoading || zebuSignIn.redirecting;
+  const zebuOff = isZebu && !zebu.available;
+  // A plain "disconnected" needs no words here, a lapsed or switched-off connection does.
+  const zebuMessage = isZebu && zebu.state !== "disconnected" ? zebuView(zebu).detail : ZEBU_INTRO;
 
   return (
     <div ref={shellRef} className={`bs-shell${isTransitioning ? " is-leaving" : ""}`}>
@@ -202,7 +211,7 @@ export default function BrokerSelectPage() {
           </p>
         </div>
 
-        <PlugScene broker={chosen} busy={brokerLoading || isTransitioning} />
+        <PlugScene broker={chosen} busy={busy || isTransitioning} />
 
         <div className="bs-pick">
           <BrokerTiles selected={selectedBroker} onSelect={setSelectedBroker} />
@@ -214,11 +223,13 @@ export default function BrokerSelectPage() {
 
           <div className="bs-rise">
             <button type="button" className="bs-go" onClick={handleContinue}
-                    disabled={!chosen || brokerLoading} aria-busy={brokerLoading}>
-              {brokerLoading ? (
-                <><Loader2 size={20} className="bs-spin" /> Connecting…</>
+                    disabled={!chosen || busy || zebuOff} aria-busy={busy}>
+              {busy ? (
+                <><Loader2 size={20} className="bs-spin" /> {zebuSignIn.redirecting ? "Opening MYNT…" : "Connecting…"}</>
+              ) : zebuOff ? (
+                "Zebu is not available"
               ) : chosen ? (
-                <>Continue with {chosen.name} <ArrowRight size={20} strokeWidth={2.6} /></>
+                <>Continue with {isZebu ? "Zebu" : chosen.name} <ArrowRight size={20} strokeWidth={2.6} /></>
               ) : (
                 "Select a broker to continue"
               )}
@@ -226,7 +237,14 @@ export default function BrokerSelectPage() {
           </div>
 
           <div className="bs-note bs-rise">
-            {credentialsConfigured && chosen?.broker ? (
+            {isZebu ? (
+              <>
+                <span role="status"><ShieldCheck size={17} /> {zebuMessage}</span>
+                {zebu.legacyData && (
+                  <button type="button" className="bs-clear" onClick={handleDeleteOldZebu}>Delete my old Zebu details</button>
+                )}
+              </>
+            ) : credentialsConfigured && chosen?.broker ? (
               <>
                 <span><ShieldCheck size={17} /> Keys saved, encrypted</span>
                 <button type="button" onClick={() => openCredentialsModal(chosen)}

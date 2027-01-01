@@ -98,7 +98,7 @@
 
 .bs-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 .875rem; min-height: 2.25rem; margin-top: .625rem; font-size: .875rem; color: var(--muted); }
 .bs-note > span { display: inline-flex; align-items: center; gap: .375rem; font-weight: 600; }
-.bs-note svg { color: #0c8f79; }
+.bs-note svg { flex: none; color: #0c8f79; }
 .bs-note button { padding: .5rem .125rem; font: 700 .875rem/1.2 var(--body); color: var(--blue); text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: text-decoration-color .2s; }
 .bs-note button:hover { text-decoration-color: currentColor; }
 .bs-note .bs-clear { color: #c2321f; }
@@ -130,6 +130,17 @@
 @keyframes bs-z { 0%, 100% { opacity: 0; transform: translateY(14px); } 45%, 70% { opacity: 1; transform: none; } }
 .bs-zzz { transition: opacity .2s; }
 .is-awake .bs-zzz { opacity: 0; }
+
+/* ── Coming back from MYNT: the same coin, one message ── */
+.bs-return { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: clamp(.5rem, 2vh, 1.25rem); padding: 1rem var(--gutter) var(--waves); text-align: center; position: relative; z-index: 1; }
+.bs-shell .bs-return .bs-scene { flex: 0 1 auto; display: block; position: static; width: min(420px, 78vw, 46vh); height: auto; margin: 0; container-type: normal; }
+.bs-return .bs-scene svg { position: static; display: block; width: 100%; translate: none; }
+.bs-return .bs-cable { display: none; }
+.bs-return h1 { font: 800 clamp(1.75rem, 4vw, 3rem)/1.05 var(--display); letter-spacing: -.03em; color: var(--ink); text-wrap: balance; }
+.bs-return p { max-width: 34em; font-size: 1.0625rem; font-weight: 600; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
+.bs-return-actions { width: min(100%, 380px); }
+.bs-plain { width: 100%; height: 46px; margin-top: .75rem; font: 700 1rem/1 var(--body); color: var(--blue); }
+.bs-plain:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 /* ── Tablet and phone: headline, coin, brokers, button, top to bottom ── */
 @media (max-width: 1023px) {

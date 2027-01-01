@@ -308,6 +308,12 @@ async def init_db():
 
             await _ensure_broker_account_column("credentials_enc", "credentials_enc TEXT")
             await _ensure_broker_account_column("display_name", "display_name VARCHAR(100)")
+            await _ensure_broker_account_column("auth_method", "auth_method VARCHAR(20)")
+            await _ensure_broker_account_column(
+                "connection_version", "connection_version INTEGER NOT NULL DEFAULT 0"
+            )
+            await _ensure_broker_account_column("refresh_lease_id", "refresh_lease_id VARCHAR(36)")
+            await _ensure_broker_account_column("refresh_lease_until", "refresh_lease_until TIMESTAMP")
 
             await conn.execute(
                 text(
@@ -515,6 +521,17 @@ async def init_db():
             """
                 )
             )
+
+            # ── Zebu OAuth: connection tracking and token renewal lease ──────
+            for ddl in (
+                "auth_method VARCHAR(20)",
+                "connection_version INTEGER NOT NULL DEFAULT 0",
+                "refresh_lease_id VARCHAR(36)",
+                "refresh_lease_until TIMESTAMPTZ",
+            ):
+                await conn.execute(
+                    text(f"ALTER TABLE broker_accounts ADD COLUMN IF NOT EXISTS {ddl}")
+                )
 
             # ── Add missing columns to orders table ──────────────────────────
             await conn.execute(

@@ -1064,12 +1064,12 @@ def normalize_history_candles(candles: list) -> list:
 
 
 def _get_provider_for_user(user_id: str):
-    """Return user provider, falling back to master/any active provider."""
+    """Return user provider, falling back to what this caller may use."""
     from services.broker_session import broker_session_manager
 
     provider = broker_session_manager.get_session(user_id)
     if provider is None:
-        provider = broker_session_manager.get_any_session()
+        provider = broker_session_manager.get_market_source()
     if provider is None:
         raise BrokerNotConnected(user_id)
     return provider
@@ -1079,7 +1079,7 @@ def _get_any_provider():
     """Return ANY active provider for system-level tasks. Raises RuntimeError if none."""
     from services.broker_session import broker_session_manager
 
-    provider = broker_session_manager.get_any_session()
+    provider = broker_session_manager.get_market_source()
     if provider is None:
         raise RuntimeError("No active broker sessions — market data unavailable")
     return provider
@@ -1089,7 +1089,7 @@ async def _get_any_provider_live(allow_recover: bool = True):
     """Return an active provider, optionally trying master-session recovery first."""
     from services.broker_session import broker_session_manager
 
-    provider = broker_session_manager.get_any_session()
+    provider = broker_session_manager.get_market_source()
     if provider is not None or not allow_recover:
         return provider
 
@@ -1098,10 +1098,10 @@ async def _get_any_provider_live(allow_recover: bool = True):
     if (
         now - _last_live_provider_recover_attempt
     ) < _LIVE_PROVIDER_RECOVER_COOLDOWN_SECONDS:
-        return broker_session_manager.get_any_session()
+        return broker_session_manager.get_market_source()
 
     async with _live_provider_recover_lock:
-        provider = broker_session_manager.get_any_session()
+        provider = broker_session_manager.get_market_source()
         if provider is not None:
             return provider
 
@@ -1109,7 +1109,7 @@ async def _get_any_provider_live(allow_recover: bool = True):
         if (
             now - _last_live_provider_recover_attempt
         ) < _LIVE_PROVIDER_RECOVER_COOLDOWN_SECONDS:
-            return broker_session_manager.get_any_session()
+            return broker_session_manager.get_market_source()
 
         _last_live_provider_recover_attempt = now
 
@@ -1118,13 +1118,13 @@ async def _get_any_provider_live(allow_recover: bool = True):
 
             ok = await master_session_service.initialize()
             if ok:
-                provider = broker_session_manager.get_any_session()
+                provider = broker_session_manager.get_market_source()
                 if provider is not None:
                     logger.info("Recovered master Zebu session for live-only data path")
         except Exception as e:
             logger.debug(f"Live-only provider recovery failed: {e}")
 
-    return broker_session_manager.get_any_session()
+    return broker_session_manager.get_market_source()
 
 
 async def _get_provider_quote_live(provider, symbol: str) -> Optional[dict]:

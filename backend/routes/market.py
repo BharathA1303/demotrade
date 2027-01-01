@@ -217,7 +217,7 @@ async def _try_recover_any_session() -> bool:
 
     from services.broker_session import broker_session_manager
 
-    if broker_session_manager.get_any_session() is not None:
+    if broker_session_manager.get_market_source() is not None:
         return True
 
     now = time.time()
@@ -225,7 +225,7 @@ async def _try_recover_any_session() -> bool:
         return False
 
     async with _session_recover_lock:
-        if broker_session_manager.get_any_session() is not None:
+        if broker_session_manager.get_market_source() is not None:
             return True
 
         now = time.time()
@@ -237,13 +237,13 @@ async def _try_recover_any_session() -> bool:
             from services.master_session import master_session_service
 
             ok = await master_session_service.initialize()
-            if ok and broker_session_manager.get_any_session() is not None:
+            if ok and broker_session_manager.get_market_source() is not None:
                 logger.info("Recovered Zebu session via master initialize")
                 return True
         except Exception as e:
             logger.debug(f"Session recovery attempt failed: {e}")
 
-    return broker_session_manager.get_any_session() is not None
+    return broker_session_manager.get_market_source() is not None
 
 
 @router.get("/session")
@@ -273,7 +273,7 @@ async def get_quote(
 
     from services.broker_session import broker_session_manager
 
-    if broker_session_manager.get_any_session() is None:
+    if broker_session_manager.get_market_source() is None:
         recovered = await _try_recover_any_session()
         if recovered:
             try:
@@ -595,7 +595,7 @@ async def get_indices(user: Optional[User] = Depends(get_current_user_optional))
 
     from services.broker_session import broker_session_manager
     response = {"indices": [], **_closed_market_response_metadata()}
-    if broker_session_manager.get_any_session() is None:
+    if broker_session_manager.get_market_source() is None:
         response["unavailable"] = _build_market_unavailable_detail()
     return response
 
@@ -860,7 +860,7 @@ async def system_diagnostics(user: Optional[User] = Depends(get_current_user_opt
             pass
 
     # Check general session availability
-    any_session = broker_session_manager.get_any_session() is not None
+    any_session = broker_session_manager.get_market_source() is not None
 
     # Check futures contracts
     total_futures = (

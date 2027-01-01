@@ -13,6 +13,7 @@ import { useBrokerStore } from '../stores/useBrokerStore';
 import { BROKERS, getBrokerMeta } from '../components/broker/brokerMeta';
 import AddBrokerAccountModal from '../components/broker/AddBrokerAccountModal';
 import BrokerLogo from '../components/broker/BrokerLogo';
+import { ZEBU_INTRO, useZebuSignIn, zebuView } from '../components/broker/zebu';
 
 function formatDate(iso) {
     if (!iso) return '—';
@@ -78,6 +79,76 @@ function ConnectedBrokerCard({ meta, info, busy, onRefresh, onSwitch, onDisconne
     );
 }
 
+const ZEBU_TONES = {
+    good: 'bg-emerald-500/10 text-emerald-600',
+    wait: 'bg-sky-500/10 text-sky-600',
+    warn: 'bg-amber-500/10 text-amber-600',
+};
+
+function ZebuCard({ meta, info, busy, redirecting, onReconnect, onRetry, onSwitch, onDisconnect }) {
+    const view = zebuView(info);
+    return (
+        <div className="kpi-card bg-surface-900/70 border-edge/15 space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-3">
+                    <BrokerLogo broker={meta} size="md" />
+                    <div>
+                        <div className="text-sm font-semibold text-heading">{meta.name}</div>
+                        {info.brokerUserId && (
+                            <div className="text-xs text-gray-500">Account {info.brokerUserId}</div>
+                        )}
+                    </div>
+                </div>
+                <span className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full ${ZEBU_TONES[view.tone]}`}>
+                    {view.tone === 'warn' ? <AlertTriangle className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
+                    {view.label}
+                </span>
+            </div>
+
+            <p className="text-sm text-gray-500" role="status">{view.detail}</p>
+
+            <div className="flex items-center gap-2 pt-1 flex-wrap">
+                {info.state === 'temporarily_unavailable' && (
+                    <button disabled={busy} onClick={onRetry}
+                            className="btn-secondary text-xs flex items-center gap-1.5 px-3 py-1.5 disabled:opacity-50">
+                        <RefreshCw className="w-3.5 h-3.5" /> Try again
+                    </button>
+                )}
+                <button disabled={busy || redirecting || !info.available} onClick={onReconnect} aria-busy={redirecting}
+                        className="btn-secondary text-xs flex items-center gap-1.5 px-3 py-1.5 disabled:opacity-50">
+                    <Link2 className="w-3.5 h-3.5" /> {redirecting ? 'Opening MYNT…' : 'Reconnect'}
+                </button>
+                <button disabled={busy || redirecting} onClick={onSwitch}
+                        className="btn-secondary text-xs flex items-center gap-1.5 px-3 py-1.5 disabled:opacity-50">
+                    <ArrowLeftRight className="w-3.5 h-3.5" /> Switch broker
+                </button>
+                <button disabled={busy || redirecting} onClick={onDisconnect}
+                        className="text-xs flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-red-500 hover:bg-red-500/10 transition-colors disabled:opacity-50">
+                    <Unlink className="w-3.5 h-3.5" /> Disconnect
+                </button>
+            </div>
+        </div>
+    );
+}
+
+function ZebuOffer({ meta, info, redirecting, onConnect }) {
+    return (
+        <div className="rounded-xl border border-edge/15 p-4 space-y-3">
+            <div className="flex items-center gap-3">
+                <BrokerLogo broker={meta} size="sm" />
+                <div className="text-sm font-medium text-heading">{meta.name}</div>
+            </div>
+            <p className="text-xs text-gray-500">
+                {info.available ? ZEBU_INTRO : 'Zebu is not available right now.'}
+            </p>
+            <button disabled={redirecting || !info.available} onClick={() => onConnect(meta)} aria-busy={redirecting}
+                    className="btn-secondary w-full text-xs px-3 py-2 disabled:opacity-50">
+                {redirecting ? 'Opening MYNT…' : 'Continue with Zebu'}
+            </button>
+        </div>
+    );
+}
+
 function AvailableBrokerCard({ meta, connected, onConnect }) {
     const clickable = meta.active && !connected;
     return (
@@ -107,7 +178,8 @@ function AvailableBrokerCard({ meta, connected, onConnect }) {
  * In-app broker management page. Shows the user's connected broker and
  * every supported broker. Refresh re-runs the connect flow with already
  * saved credentials (no re-typing secrets); Switch disconnects the current
- * broker and starts the connect flow for a different one.
+ * broker and starts the connect flow for a different one. Zebu is different: you
+ * sign in on MYNT, and the current broker stays until that has worked.
  */
 export default function BrokersPage() {
     const brokers = useBrokerStore((s) => s.brokers);
@@ -116,6 +188,10 @@ export default function BrokersPage() {
     const refreshSession = useBrokerStore((s) => s.refreshSession);
     const storeOAuthContext = useBrokerStore((s) => s.storeOAuthContext);
     const disconnect = useBrokerStore((s) => s.disconnect);
+    const retryZebu = useBrokerStore((s) => s.retryZebu);
+    const zebuSignIn = useZebuSignIn('brokers');
+
+    const brokerLoading = useBrokerStore((s) => s.loading);
 
     const [loadingStatus, setLoadingStatus] = useState(true);
     const [addBrokerModal, setAddBrokerModal] = useState(null);
@@ -127,6 +203,14 @@ export default function BrokersPage() {
             setLoadingStatus(false);
         })();
     }, [fetchStatus]);
+
+    // The feed connects a moment after the sign-in, so follow it until it settles
+    const feedStarting = brokers.zebu.feed === 'connecting';
+    useEffect(() => {
+        if (!feedStarting) return undefined;
+        const timer = setInterval(fetchStatus, 4000);
+        return () => clearInterval(timer);
+    }, [feedStarting, fetchStatus]);
 
     const connectedEntry = Object.entries(brokers).find(([, info]) => info.status === 'connected')
         || Object.entries(brokers).find(([, info]) => info.status === 'expired');
@@ -144,11 +228,6 @@ export default function BrokersPage() {
                 openAddBrokerModal(meta);
                 return;
             }
-            if (meta.broker === 'zebu' && !status?.can_quickauth) {
-                toast('Add your Trading Password and DOB/PAN to connect via API.', { icon: 'ℹ️' });
-                openAddBrokerModal(meta);
-                return;
-            }
         }
         await quickConnect(meta);
     };
@@ -156,11 +235,6 @@ export default function BrokersPage() {
     const quickConnect = async (meta) => {
         try {
             const result = await refreshSession(meta.broker);
-            if (result.reauth_required && result.oauth_blocked) {
-                toast.error(result.message || 'Update your Zebu credentials to connect.');
-                openAddBrokerModal(meta);
-                return;
-            }
             if (result.reauth_required && result.redirect_url) {
                 storeOAuthContext(meta.broker, result.state);
                 window.location.href = result.redirect_url;
@@ -175,6 +249,10 @@ export default function BrokersPage() {
 
     const handleConnectClick = (meta) => {
         if (meta.broker === connectedBroker) return;
+        if (meta.broker === 'zebu') {
+            zebuSignIn.start();
+            return;
+        }
         if (connectedBroker) {
             if (!window.confirm(`Switch from ${connectedMeta?.name} to ${meta.name}? You'll need to log in to ${meta.name}.`)) return;
             doSwitch(meta);
@@ -186,7 +264,10 @@ export default function BrokersPage() {
     const doSwitch = async (targetMeta) => {
         setBusyBroker(connectedBroker);
         try {
-            await disconnect(connectedBroker);
+            if (!(await disconnect(connectedBroker))) {
+                toast.error(`${connectedMeta.name} could not be disconnected. Please try again.`);
+                return;
+            }
             await startConnect(targetMeta);
         } finally {
             setBusyBroker(null);
@@ -198,11 +279,6 @@ export default function BrokersPage() {
         setBusyBroker(connectedBroker);
         try {
             const result = await refreshSession(connectedBroker);
-            if (result.reauth_required && result.oauth_blocked) {
-                toast.error(result.message || 'Update your Zebu credentials to reconnect.');
-                openAddBrokerModal(connectedMeta);
-                return;
-            }
             if (result.reauth_required && result.redirect_url) {
                 storeOAuthContext(connectedBroker, result.state);
                 window.location.href = result.redirect_url;
@@ -217,13 +293,25 @@ export default function BrokersPage() {
         }
     };
 
+    const handleZebuRetry = async () => {
+        try {
+            await retryZebu();
+            toast.success('Zebu is connected again');
+        } catch (err) {
+            toast.error(err.message);
+        }
+    };
+
+    const showAvailable = () =>
+        document.getElementById('available-brokers')?.scrollIntoView({ behavior: 'smooth' });
+
     const handleDisconnect = async () => {
         if (!connectedBroker || !connectedMeta) return;
         if (!window.confirm(`Disconnect ${connectedMeta.name}? You'll need to connect a broker again to keep using PaperTrade.`)) return;
         setBusyBroker(connectedBroker);
         try {
-            await disconnect(connectedBroker);
-            toast.success(`${connectedMeta.name} disconnected`);
+            if (await disconnect(connectedBroker)) toast.success(`${connectedMeta.name} disconnected`);
+            else toast.error(`${connectedMeta.name} could not be disconnected. Please try again.`);
         } finally {
             setBusyBroker(null);
         }
@@ -242,13 +330,24 @@ export default function BrokersPage() {
                 <h2 className="text-sm font-semibold text-heading mb-3">Connected</h2>
                 {loadingStatus ? (
                     <div className="kpi-card bg-surface-900/70 border-edge/15 h-24 animate-pulse" />
+                ) : connectedBroker === 'zebu' ? (
+                    <ZebuCard
+                        meta={connectedMeta}
+                        info={connectedInfo}
+                        busy={brokerLoading}
+                        redirecting={zebuSignIn.redirecting}
+                        onReconnect={zebuSignIn.start}
+                        onRetry={handleZebuRetry}
+                        onSwitch={showAvailable}
+                        onDisconnect={handleDisconnect}
+                    />
                 ) : connectedMeta ? (
                     <ConnectedBrokerCard
                         meta={connectedMeta}
                         info={connectedInfo}
                         busy={busyBroker === connectedBroker}
                         onRefresh={handleRefresh}
-                        onSwitch={() => document.getElementById('available-brokers')?.scrollIntoView({ behavior: 'smooth' })}
+                        onSwitch={showAvailable}
                         onDisconnect={handleDisconnect}
                     />
                 ) : (
@@ -262,7 +361,15 @@ export default function BrokersPage() {
             <div id="available-brokers">
                 <h2 className="text-sm font-semibold text-heading mb-3">Supported Brokers</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {BROKERS.filter((b) => b.broker).map((meta) => (
+                    {BROKERS.filter((b) => b.broker).map((meta) => meta.broker === 'zebu' && connectedBroker !== 'zebu' ? (
+                        <ZebuOffer
+                            key={meta.id}
+                            meta={meta}
+                            info={brokers.zebu}
+                            redirecting={zebuSignIn.redirecting}
+                            onConnect={handleConnectClick}
+                        />
+                    ) : (
                         <AvailableBrokerCard
                             key={meta.id}
                             meta={meta}

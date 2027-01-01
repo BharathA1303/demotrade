@@ -87,9 +87,11 @@ chmod 600 .env
 Optional .env additions follow. Omit unused entries. Use single quotes around values containing dollar signs. Revoke the former hardcoded SMTP app password and issue a new one if using email. The allowlisted address is automatically promoted at auth sync. Secure that Firebase identity before opening access.
 
 ```dotenv
-ZEBU_API_SECRET=
-ZEBU_VENDOR_CODE=
+ZEBU_OAUTH_ENABLED=false
 ZEBU_OAUTH_CLIENT_ID=
+ZEBU_OAUTH_CLIENT_SECRET=
+ZEBU_OAUTH_STATE_CONFIRMED=false
+ZEBU_OAUTH_WS_URL=
 STRICT_ZEBU_MARKET_DATA=false
 ALICE_BLUE_APP_ID=
 ALICE_BLUE_APP_SECRET=
@@ -105,7 +107,7 @@ GROQ_MODEL=openai/gpt-oss-120b
 XAI_API_KEY=
 # GROK_API is a legacy alias.
 # CORS_ORIGINS='["https://trade.example.com"]'
-# ZEBU_REDIRECT_URI=https://trade.example.com/broker/callback
+# ZEBU_OAUTH_REDIRECT_URI=https://trade.example.com/api/broker/zebu/callback
 # ALICE_BLUE_REDIRECT_URI=https://trade.example.com/broker/callback
 ```
 
@@ -117,7 +119,7 @@ docker compose --env-file .env --env-file .release -p brokerdemo -f docker-compo
 
 The root .env is private. A local reference copy is independent of the VM and must never be committed. The mentor status endpoint confirms configuration only. Test a chat to verify provider access.
 
-CORS defaults to PUBLIC_ORIGIN alone. Both callback defaults are `https://papertrade.ddns.net/broker/callback`. Register exact callback URLs with each provider. Keep the hostname consistent in the workflow, activation script, certificate hook, Compose and Nginx. Server-only Nginx edits are overwritten.
+CORS defaults to PUBLIC_ORIGIN alone. The Alice Blue callback defaults to `https://papertrade.ddns.net/broker/callback`, the Zebu callback to `https://papertrade.ddns.net/api/broker/zebu/callback`. Register exact callback URLs with each provider. Keep the hostname consistent in the workflow, activation script, certificate hook, Compose and Nginx. Server-only Nginx edits are overwritten.
 
 ## 3. GitHub settings before the first push
 
@@ -180,6 +182,32 @@ curl -fsS --resolve papertrade.ddns.net:443:127.0.0.1 https://papertrade.ddns.ne
 From your workstation run `curl.exe -fsS https://papertrade.ddns.net/health` (expect ok) and `curl.exe -fsS https://papertrade.ddns.net/api/health` (expect healthy JSON). Check the SPA at /. After HTTPS, verify sign-in, a 101 upgrade under /ws/, watchlist additions and removals, moving 1m and 5m candles, 2m and 3m history after reconnect, and simulated limit-order fill and cancellation during market hours. Compare timestamps and check logs for pool timeouts. Avoid live funds.
 
 For a failed rollout, inspect Actions and container logs. A failed health check can leave changed containers running. Revert the offending commit on main and redeploy. The Nginx helper restores the previous site file on test/reload failure. App rollback does not reverse database changes. Back up Postgres and uploads before schema or data changes.
+
+### Zebu OAuth rollout
+
+Zebu sign-in is OAuth only. The code is safe to deploy while Zebu is off, which is the default: users see "Zebu is not available" and every other broker works as before.
+
+Do not switch it on until Zebu has confirmed the points marked as blockers in section 2 of `ZEBU_BROKER.md` and the staging checklist in the same file has passed.
+
+1. Take a database backup. It still holds old encrypted Zebu passwords, so keep it access-restricted and delete it once the rollout is accepted, at most 30 days later. Apply the same limit to older automatic backups.
+2. Deploy with `ZEBU_OAUTH_ENABLED=false`. Startup adds the new columns and the `broker_oauth_transactions` table. Alembic revision `010_zebu_oauth` holds the same change. From this moment old Zebu sessions are ignored and old pages get HTTP 410 for password, credential and token requests, without the server reading what they sent. They keep working for other brokers and pick up the new screens on reload. The HTML is served with `no-store`, so no cache has to be purged.
+3. Remove old Zebu logins. Dry run first, compare the counts, then apply. Run it again after users have reconnected; it never touches OAuth sessions or other brokers.
+
+   ```bash
+   cd /opt/demotrade
+   compose='docker compose --env-file .env --env-file .release -p brokerdemo -f docker-compose.demo.yml'
+   $compose exec demo-backend python -m tools.cleanup_legacy_zebu
+   $compose exec demo-backend python -m tools.cleanup_legacy_zebu --apply
+   ```
+
+4. Register `https://papertrade.ddns.net/api/broker/zebu/callback` in the MYNT portal. If MYNT asks for an IP address, use the VM's outbound address.
+5. Put the client id and secret in the VM's `.env`, set the remaining `ZEBU_OAUTH_*` values, and delete the old `ZEBU_API_*`, `ZEBU_VENDOR_CODE`, `ZEBU_WS_URL` and `ZEBU_REDIRECT_URI` lines. Recreate the backend with the command in section 2. The log says either `Zebu sign-in is ON` or which setting is wrong.
+
+**Rollback.** Set `ZEBU_OAUTH_ENABLED=false` and recreate the backend. Zebu disappears cleanly, stored sessions stay encrypted and unused, and nothing falls back to passwords. Prefer this over an older image: an older image brings the password form back. If one is unavoidable, run the cleanup with `--apply` first and block the old endpoints in Nginx while it runs:
+
+```nginx
+location ~ ^/api/broker/zebu/(login|manual-token|credentials|refresh|connect|callback)$ { return 503; }
+```
 
 ### Optional legacy data restore
 

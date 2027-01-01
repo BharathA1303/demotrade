@@ -43,21 +43,18 @@ class Settings(BaseSettings):
     # Redis (shared live price cache across all user sessions)
     REDIS_URL: str = "redis://localhost:6379/0"
 
-    # Zebu / MYNT Market Data Feed (per-user sessions via BrokerSessionManager)
-    # Zebu rebranded to MYNT; go.mynt.in is the current production host.
-    ZEBU_WS_URL: str = "wss://go.mynt.in/NorenWSTP/"
-    ZEBU_API_KEY: str = ""  # legacy — use ZEBU_API_SECRET instead
-    ZEBU_API_SECRET: str = ""  # "App Key" from MYNT portal → Client Code → API Key
-
-    # Zebu Broker OAuth / API Integration
-    ZEBU_API_URL: str = "https://go.mynt.in/NorenWClientTP"
-    ZEBU_AUTH_URL: str = "https://go.mynt.in/OAuthlogin/authorize/oauth"
-    ZEBU_VENDOR_CODE: str = ""
-    # OAuth client_id from MYNT portal (defaults to {ZEBU_VENDOR_CODE}_U in code)
+    # ── Zebu (MYNT) OAuth ─────────────────────────────────────────
+    # One PaperTrade-owned OAuth app. Server-side only. Zebu stays off until every
+    # setting is valid, see ZEBU_BROKER.md for the open provider confirmations.
+    ZEBU_OAUTH_ENABLED: bool = False
     ZEBU_OAUTH_CLIENT_ID: str = ""
-    ZEBU_REDIRECT_URI: str = "http://localhost:5173/broker/callback"
-
-
+    ZEBU_OAUTH_CLIENT_SECRET: str = ""
+    # Exact callback registered with MYNT, e.g. https://host/api/broker/zebu/callback
+    ZEBU_OAUTH_REDIRECT_URI: str = ""
+    # Set true only after confirming that MYNT returns `state` on the callback.
+    ZEBU_OAUTH_STATE_CONFIRMED: bool = False
+    # Zebu does not publish the OAuth socket address. Blank keeps streaming off.
+    ZEBU_OAUTH_WS_URL: str = ""
 
     # ── Alice Blue (ANT OpenAPI v2) ───────────────────────────────
     # Official docs: https://v2api.aliceblueonline.com/
@@ -168,6 +165,8 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         case_sensitive = True
+        # Ignore settings that older .env files may still carry.
+        extra = "ignore"
 
 
 settings = Settings()

@@ -1,36 +1,36 @@
 """
-Broker Routes — OAuth connect / callback / disconnect / status.
+Broker Routes — connect / callback / disconnect / status.
 
-Supported brokers: zebu, aliceblue, zerodha
+Zebu (OAuth only, see services/zebu_connection.py):
+    GET    /api/broker/zebu/connect         → Start a sign-in, returns the MYNT URL
+    GET    /api/broker/zebu/callback        → Where MYNT sends the browser back
+    POST   /api/broker/zebu/complete        → Signed-in user finishes the sign-in
+    POST   /api/broker/zebu/cancel          → Abandon the sign-in in progress
+    POST   /api/broker/zebu/refresh         → Renew the session now
+    DELETE /api/broker/zebu/disconnect      → End the connection
+    DELETE /api/broker/zebu/credentials     → Delete what the old password login saved
 
-Endpoints:
-    GET    /api/broker/zebu/connect         → Zebu OAuth redirect URL
-    POST   /api/broker/zebu/callback        → Exchange Zebu auth code
-    POST   /api/broker/zebu/login           → Zebu direct QuickAuth login
-    DELETE /api/broker/zebu/disconnect      → Revoke Zebu connection
-    POST   /api/broker/zebu/manual-token    → Dev: inject Zebu token manually
-
-    GET    /api/broker/aliceblue/connect    → Alice Blue OAuth redirect URL
-    POST   /api/broker/aliceblue/callback   → Exchange Alice Blue auth code
-    DELETE /api/broker/aliceblue/disconnect → Revoke Alice Blue connection
-
-    GET    /api/broker/zerodha/connect      → Zerodha Kite OAuth redirect URL
-    POST   /api/broker/zerodha/callback     → Exchange Zerodha request_token
-    DELETE /api/broker/zerodha/disconnect   → Revoke Zerodha connection
+Alice Blue and Zerodha:
+    GET    /api/broker/{broker}/connect     → Redirect URL
+    POST   /api/broker/{broker}/callback    → Exchange the returned code
+    DELETE /api/broker/{broker}/disconnect  → Revoke the connection
 
     GET    /api/broker/status               → Connection status (any broker)
     GET    /api/broker/all-status           → Status for all 3 brokers
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel
-from typing import Optional
+from typing import Literal, Optional
+from urllib.parse import urlencode
 import logging
 
 from database.connection import get_db
 from routes.auth import get_current_user
 from models.user import User
+from services import zebu_connection, zebu_oauth
 from services.broker_auth import broker_auth_service
 from services.broker_session import broker_session_manager
 
@@ -53,19 +53,14 @@ async def _get_cached_server_ip():
                 return _cached_server_ip
     except Exception as e:
         logger.warning(f"Could not resolve server IP dynamically: {e}")
-    _cached_server_ip = "147.93.168.157"
-    return _cached_server_ip
+    return None
 
 
 # ── Schemas ─────────────────────────────────────────────────────────
 
 
-class ZebuCallbackRequest(BaseModel):
-    auth_code: str = ""
-    state: Optional[str] = ""
-    susertoken: Optional[str] = ""
-    uid: Optional[str] = ""
-    actid: Optional[str] = ""
+class ZebuCompleteRequest(BaseModel):
+    confirm_account_change: bool = False
 
 
 class AliceBluCallbackRequest(BaseModel):
@@ -79,32 +74,15 @@ class ZerodhaCallbackRequest(BaseModel):
     state: str
 
 
-class DirectLoginRequest(BaseModel):
-    zebu_user_id: str
-    password: str
-    factor2: Optional[str] = ""
-    api_key: Optional[str] = ""
-    vendor_code: Optional[str] = ""
-
-
-class ManualTokenRequest(BaseModel):
-    session_token: str
-    broker_user_id: Optional[str] = ""
-    uid: Optional[str] = ""
-
-
 class SaveCredentialsRequest(BaseModel):
     api_key: Optional[str] = ""
     api_secret: Optional[str] = ""
     vendor_code: Optional[str] = ""
     client_id: Optional[str] = ""
     display_name: Optional[str] = ""
-    # Zebu: DOB (DD-MM-YYYY) or PAN, used as QuickAuth's factor2.
-    factor2: Optional[str] = ""
-    # Optional — when supplied together with factor2 (Zebu) or totp_secret
-    # (Alice Blue), enables fully headless daily session refresh with zero
-    # browser interaction. Left blank, Refresh falls back to a one-click
-    # OAuth re-redirect.
+    # Optional — when supplied together with totp_secret (Alice Blue), enables
+    # fully headless daily session refresh with zero browser interaction. Left
+    # blank, Refresh falls back to a one-click OAuth re-redirect.
     trading_password: Optional[str] = ""
     totp_secret: Optional[str] = ""
     # Alice Blue: not used by the ANT API for manual orders — stored for
@@ -114,127 +92,209 @@ class SaveCredentialsRequest(BaseModel):
 
 # ── Zebu ─────────────────────────────────────────────────────────────
 
+_ZEBU_COOKIE = "pt_zebu_oauth"
+_ZEBU_COOKIE_PATH = "/api/broker/zebu"
+_PRIVATE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+# code → (HTTP status, message for the user)
+_ZEBU_ERRORS = {
+    "unavailable": (503, "Zebu is not available right now."),
+    "temporarily_unavailable": (503, "Zebu is not responding. Please try again shortly."),
+    "in_progress": (409, "This sign-in is already being completed."),
+    "expired": (409, "This sign-in has expired. Please start again."),
+    "superseded": (409, "This sign-in was replaced by a newer one or a disconnect."),
+    "user_changed": (409, "A different PaperTrade user started this sign-in."),
+    "rejected": (409, "MYNT did not accept this sign-in. Please start again."),
+    "reconnect_required": (409, "Please sign in to Zebu again."),
+    "identity_unverified": (502, "Zebu did not confirm which account was used, so nothing was linked."),
+    "unexpected_response": (502, "Zebu sent an unexpected answer, so nothing was linked."),
+}
+
+
+def _zebu_error(code: str) -> JSONResponse:
+    status, message = _ZEBU_ERRORS.get(code, (502, "Zebu sign-in failed. Please try again."))
+    return JSONResponse({"detail": message, "code": code}, status_code=status, headers=_PRIVATE)
+
+
+def _clear_zebu_cookie(response: Response) -> Response:
+    response.delete_cookie(_ZEBU_COOKIE, path=_ZEBU_COOKIE_PATH)
+    return response
+
+
+async def _zebu_status(db: AsyncSession, user_id) -> dict:
+    """Stored connection state plus the health of the live feed, kept separate."""
+    status = await zebu_connection.status(db, user_id)
+    status["feed"] = None
+    if status["connected"]:
+        provider = broker_session_manager.get_session(user_id)
+        status["feed"] = getattr(provider, "feed_state", "unavailable")
+    return status
+
+
+async def _broker_status(db: AsyncSession, user_id, broker: str) -> dict:
+    if broker == zebu_connection.BROKER:
+        return await _zebu_status(db, user_id)
+    return await broker_auth_service.get_status(db=db, user_id=user_id, broker=broker)
+
 
 @router.get("/zebu/connect")
 async def zebu_connect(
+    return_to: Literal["onboarding", "brokers"] = Query(default="brokers"),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Generate Zebu OAuth redirect URL."""
+    """Start a Zebu sign-in. Any earlier unfinished one stops working."""
     try:
-        return await broker_auth_service.generate_connect_url(db=db, user_id=user.id, broker="zebu")
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        redirect_url, browser_secret = await zebu_connection.start(db, user.id, return_to)
+        secure = zebu_oauth.get_config().secure_cookie
+    except zebu_oauth.ZebuOAuthError as e:
+        return _zebu_error(e.code)
+    response = JSONResponse({"redirect_url": redirect_url}, headers=_PRIVATE)
+    response.set_cookie(
+        _ZEBU_COOKIE,
+        browser_secret,
+        max_age=int(zebu_connection.ATTEMPT_TTL.total_seconds()),
+        path=_ZEBU_COOKIE_PATH,
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+    )
+    return response
 
 
-@router.post("/zebu/callback")
-async def zebu_callback(
-    body: ZebuCallbackRequest,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Exchange Zebu auth code for access token and activate session."""
+@router.get("/zebu/callback")
+async def zebu_callback(request: Request, db: AsyncSession = Depends(get_db)):
+    """
+    MYNT's browser redirect. Keeps the code on the server and moves the browser to a
+    clean page. It never reports success: the signed-in user still has to complete.
+    """
+    query = request.query_params
     try:
-        result = await broker_auth_service.handle_callback(
-            db=db,
-            broker="zebu",
-            auth_code=body.auth_code,
-            state=body.state or "",
-            susertoken=body.susertoken or "",
-            uid=body.uid or "",
-            actid=body.actid or "",
-            fallback_user_id=str(user.id),
+        result, target = await zebu_connection.receive_callback(
+            db,
+            state=query.get("state", ""),
+            code=query.get("code", ""),
+            denied="error" in query,
+            browser=request.cookies.get(_ZEBU_COOKIE, ""),
         )
-        if result.get("success"):
-            await db.commit()
-            await broker_session_manager.create_session(user_id=user.id)
-        return result
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Zebu callback could not be recorded: {type(e).__name__}")
+        result, target = "failed", None
+    params = {"result": result, **({"from": target} if target else {})}
+    return RedirectResponse(
+        f"/broker/zebu/return?{urlencode(params)}", status_code=303, headers=_PRIVATE
+    )
 
 
-@router.post("/zebu/login")
-async def zebu_direct_login(
-    body: DirectLoginRequest,
+@router.post("/zebu/complete")
+async def zebu_complete(
+    body: ZebuCompleteRequest,
+    request: Request,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Direct Zebu login via QuickAuth API (no OAuth redirect needed)."""
+    """Exchange the code and link the account, for the same user and browser."""
+    user_id = user.id
     try:
-        result = await broker_auth_service.direct_login(
-            db=db,
-            user_id=user.id,
-            zebu_uid=body.zebu_user_id,
-            password=body.password,
-            totp=body.factor2 or "",
-            api_key=body.api_key or "",
-            vendor_code=body.vendor_code or "",
+        result = await zebu_connection.complete(
+            db,
+            user_id,
+            request.cookies.get(_ZEBU_COOKIE, ""),
+            confirm_change=body.confirm_account_change,
         )
-        if result.get("success"):
-            await db.commit()
-            await broker_session_manager.create_session(user_id=user.id)
-        return result
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except zebu_oauth.ZebuOAuthError as e:
+        # While another tab is finishing, the cookie is still needed.
+        response = _zebu_error(e.code)
+        return response if e.code == "in_progress" else _clear_zebu_cookie(response)
+    if result["result"] != "connected":
+        return JSONResponse(result, headers=_PRIVATE)
+    if result.pop("new_link") or not broker_session_manager.has_session(user_id):
+        await broker_session_manager.create_session(user_id=user_id)
+    return JSONResponse({**result, "status": await _zebu_status(db, user_id)}, headers=_PRIVATE)
+
+
+@router.post("/zebu/cancel")
+async def zebu_cancel(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Abandon the sign-in in progress. An existing connection is kept."""
+    try:
+        await zebu_connection.cancel(db, user.id, request.cookies.get(_ZEBU_COOKIE, ""))
+    except zebu_connection.AttemptError:
+        pass  # nothing left to cancel
+    return _clear_zebu_cookie(JSONResponse({"success": True}, headers=_PRIVATE))
+
+
+@router.post("/zebu/refresh")
+async def zebu_refresh(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Make sure the session works, renewing the token if it is about to end."""
+    user_id = user.id
+    try:
+        access = await zebu_connection.get_access(user_id)
+    except zebu_oauth.ZebuOAuthError as e:
+        if e.code == "reconnect_required":
+            await broker_session_manager.destroy_zebu_session(user_id)
+        return _zebu_error(e.code)
+    provider = broker_session_manager.get_session(user_id)
+    if getattr(provider, "private_session", False):
+        await provider.update_token(access.token)
+    else:
+        await broker_session_manager.create_session(user_id=user_id)
+    return {"success": True, "broker": "zebu", "status": await _zebu_status(db, user_id)}
 
 
 @router.delete("/zebu/disconnect")
 async def zebu_disconnect(
+    background: BackgroundTasks,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Disconnect Zebu broker account."""
-    disconnected = await broker_auth_service.disconnect(db=db, user_id=user.id, broker="zebu")
-    if not disconnected:
-        raise HTTPException(status_code=404, detail="No Zebu connection found")
-    await db.commit()
-    await broker_session_manager.destroy_session(user_id=user.id)
+    """End the connection: stop the feed, delete the tokens, tell Zebu. Safe to repeat."""
+    user_id = user.id
+    old = await zebu_connection.disconnect(db, user_id)
+    await broker_session_manager.destroy_zebu_session(user_id)
+    if old:
+        background.add_task(zebu_oauth.logout, old.token, old.uid)
     return {"success": True, "message": "Zebu disconnected"}
 
 
-@router.post("/zebu/manual-token")
-async def zebu_manual_token(
-    body: ManualTokenRequest,
+def _zebu_login_removed():
+    raise HTTPException(
+        status_code=410,
+        detail="This Zebu login has been removed. Reload PaperTrade and choose Continue with Zebu.",
+    )
+
+
+# Pages loaded before the switch may still call these. None of them reads the request
+# body, so a password sent by an old page is never parsed, stored or logged.
+for _path in ("/zebu/callback", "/zebu/login", "/zebu/manual-token", "/zebu/credentials"):
+    router.add_api_route(
+        _path, _zebu_login_removed, methods=["POST"], status_code=410, include_in_schema=False
+    )
+
+
+@router.get("/zebu/credentials")
+async def zebu_credentials_status(user: User = Depends(get_current_user)):
+    """PaperTrade never stores Zebu credentials."""
+    return {"configured": False, "broker": "zebu"}
+
+
+@router.delete("/zebu/credentials")
+async def zebu_delete_legacy_data(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Dev: manually inject a Zebu session token."""
-    from datetime import datetime, timedelta, timezone
-    from sqlalchemy import select, and_
-    from models.broker import BrokerAccount
-    from services.broker_crypto import encrypt_token, encrypt_json
-
-    extra = {"uid": body.uid or "", "actid": body.broker_user_id or "", "manual": True}
-    result = await db.execute(
-        select(BrokerAccount).where(
-            and_(BrokerAccount.user_id == user.id, BrokerAccount.broker == "zebu")
-        )
-    )
-    account = result.scalar_one_or_none()
-    if account:
-        account.access_token_enc = encrypt_token(body.session_token)
-        account.broker_user_id = body.broker_user_id or account.broker_user_id
-        account.extra_data_enc = encrypt_json(extra)
-        account.is_active = True
-        account.token_expiry = datetime.now(timezone.utc) + timedelta(hours=8)
-        account.last_used_at = datetime.now(timezone.utc)
-    else:
-        account = BrokerAccount(
-            user_id=user.id,
-            broker="zebu",
-            broker_user_id=body.broker_user_id or "",
-            access_token_enc=encrypt_token(body.session_token),
-            extra_data_enc=encrypt_json(extra),
-            is_active=True,
-            token_expiry=datetime.now(timezone.utc) + timedelta(hours=8),
-            connected_at=datetime.now(timezone.utc),
-            last_used_at=datetime.now(timezone.utc),
-        )
-        db.add(account)
-    await db.flush()
-    await db.commit()
-    await broker_session_manager.create_session(user_id=user.id)
-    return {"success": True, "message": "Session token stored (manual)", "broker_user_id": body.broker_user_id}
+    """Delete what the old password login saved. An OAuth connection is not touched."""
+    return {
+        "success": True,
+        "broker": "zebu",
+        "cleared": await zebu_connection.remove_legacy_data(db, user.id),
+    }
 
 
 # ── Alice Blue ────────────────────────────────────────────────────────
@@ -370,8 +430,6 @@ async def save_broker_credentials(
     """Save (or update) the user's own app credentials for a broker.
 
     Alice Blue / Zerodha: api_key + api_secret (their own registered app).
-    Zebu: api_key (MYNT App Key) + trading_password + factor2 (DOB/PAN);
-    api_secret is optional (OAuth secret for accounts with browser login access).
     """
     broker = _validate_broker(broker)
     fields = {
@@ -380,7 +438,6 @@ async def save_broker_credentials(
         "vendor_code": body.vendor_code or "",
         "client_id": body.client_id or "",
         "display_name": body.display_name or "",
-        "factor2": body.factor2 or "",
         "trading_password": body.trading_password or "",
         "totp_secret": body.totp_secret or "",
         "algo_id": body.algo_id or "",
@@ -437,7 +494,7 @@ async def broker_status(
     db: AsyncSession = Depends(get_db),
 ):
     """Return connection status for a specific broker."""
-    return await broker_auth_service.get_status(db=db, user_id=user.id, broker=broker)
+    return await _broker_status(db, user.id, _validate_broker(broker))
 
 
 @router.get("/all-status")
@@ -449,7 +506,7 @@ async def broker_all_status(
     statuses = {}
     any_connected = False
     for broker in ("zebu", "aliceblue", "zerodha"):
-        s = await broker_auth_service.get_status(db=db, user_id=user.id, broker=broker)
+        s = await _broker_status(db, user.id, broker)
         statuses[broker] = s
         if s.get("connected"):
             any_connected = True
@@ -470,8 +527,8 @@ async def refresh_broker_session(
     """
     Refresh a broker session for the day.
 
-    Zero-click when the user saved a trading password (+ DOB/PAN for Zebu,
-    + TOTP secret for Alice Blue) at connect time — re-authenticates headlessly
+    Zero-click when the user saved a trading password and TOTP secret
+    (Alice Blue) at connect time — re-authenticates headlessly
     server-side. Otherwise returns a one-click OAuth redirect URL.
     """
     broker = _validate_broker(broker)
@@ -483,52 +540,6 @@ async def refresh_broker_session(
         return result
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-
-
-# ── Segment check (Zebu-specific dev helper) ──────────────────────────
-
-
-@router.get("/zebu/segment-check")
-async def broker_segment_check(user: User = Depends(get_current_user)):
-    """Verify market-data accessibility per segment using active Zebu session."""
-    provider = broker_session_manager.get_session(user.id)
-    if provider is None:
-        provider = broker_session_manager.get_any_session()
-    if provider is None:
-        raise HTTPException(
-            status_code=503,
-            detail="No active broker session. Connect a broker first.",
-        )
-
-    async def _check_segment(exchange: str, search_text: str, matcher=None) -> dict:
-        try:
-            search = await provider._rest_post(
-                "/SearchScrip", {"exch": exchange, "stext": search_text}
-            )
-            if not search or search.get("stat") != "Ok":
-                return {"enabled": False, "exchange": exchange, "reason": "SearchScrip failed"}
-            values = search.get("values", []) or []
-            if not values:
-                return {"enabled": False, "exchange": exchange, "reason": "No instruments returned"}
-            picked = next((x for x in values if matcher and matcher(x)), values[0])
-            token = str(picked.get("token", "")).strip()
-            if not token:
-                return {"enabled": False, "exchange": exchange, "reason": "Token missing"}
-            quote = await provider._rest_post("/GetQuotes", {"exch": exchange, "token": token})
-            if not quote or quote.get("stat") != "Ok":
-                return {"enabled": False, "exchange": exchange, "reason": "GetQuotes failed"}
-            return {"enabled": True, "exchange": exchange, "instrument": picked.get("tsym"), "ltp": quote.get("lp")}
-        except Exception as e:
-            return {"enabled": False, "exchange": exchange, "reason": str(e)}
-
-    nse = await _check_segment("NSE", "RELIANCE", lambda x: "-EQ" in str(x.get("tsym", "")))
-    nfo = await _check_segment("NFO", "NIFTY", lambda x: str(x.get("tsym", "")).upper().endswith(("FUT", "CE", "PE")))
-    mcx = await _check_segment("MCX", "GOLD", lambda x: "GOLD" in str(x.get("tsym", "")).upper())
-
-    return {
-        "ok": bool(nse.get("enabled") and nfo.get("enabled") and mcx.get("enabled")),
-        "segments": {"nse": nse, "nfo": nfo, "mcx": mcx},
-    }
 
 
 # ── Deprecated: master-status ─────────────────────────────────────────

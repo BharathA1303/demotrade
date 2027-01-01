@@ -1,14 +1,16 @@
 import pytest
 import pytest_asyncio
 import asyncio
+import shutil
 from unittest.mock import patch, AsyncMock
+from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from database.connection import Base
 from models.user import User
 from models.portfolio import Portfolio
 from models.watchlist import Watchlist, WatchlistItem
 from models.order import Order
-from models.broker import BrokerAccount
+from models.broker import BrokerAccount, BrokerOAuthTransaction
 from models.algo import AlgoStrategy, AlgoTrade, AlgoLog
 from models.futures_watchlist import FuturesWatchlist, FuturesWatchlistItem
 from models.futures_order import FuturesOrder, FuturesPosition
@@ -78,3 +80,61 @@ def mock_market_data():
         mock.get_quote_safe = AsyncMock()
         mock._format_symbol.side_effect = _format_symbol
         yield mock
+
+
+# ── Zebu OAuth ──────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def mynt(monkeypatch):
+    """Zebu switched on, answered by a fake MYNT."""
+    from services import zebu_oauth
+    from zebu_fakes import CLIENT_ID, REDIRECT, SECRET, FakeMynt
+
+    fake = FakeMynt()
+    monkeypatch.setattr(zebu_oauth, "http_client", fake.client)
+    for name, value in {
+        "ZEBU_OAUTH_ENABLED": True,
+        "ZEBU_OAUTH_STATE_CONFIRMED": True,
+        "ZEBU_OAUTH_CLIENT_ID": CLIENT_ID,
+        "ZEBU_OAUTH_CLIENT_SECRET": SECRET,
+        "ZEBU_OAUTH_REDIRECT_URI": REDIRECT,
+        "ZEBU_OAUTH_WS_URL": "",
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    return fake
+
+
+@pytest.fixture(scope="session")
+def empty_db_file(tmp_path_factory):
+    """The schema, created once and copied for each test."""
+    path = tmp_path_factory.mktemp("schema") / "empty.db"
+    engine = create_engine(f"sqlite:///{path}")
+    Base.metadata.create_all(engine)
+    engine.dispose()
+    return path
+
+
+@pytest_asyncio.fixture
+async def file_db(tmp_path, monkeypatch, empty_db_file):
+    """A database file, so separate sessions see each other the way workers do."""
+    from database import connection
+
+    path = shutil.copy(empty_db_file, tmp_path / "test.db")
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    # get_db() and the services reach the database under different names
+    monkeypatch.setattr(connection, "async_session", factory)
+    monkeypatch.setattr(connection, "async_session_factory", factory)
+    yield factory
+    await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def people(file_db):
+    """Two PaperTrade users."""
+    async with file_db() as session:
+        users = [User(username=n, email=f"{n}@example.test", full_name=n) for n in ("asha", "ravi")]
+        session.add_all(users)
+        await session.commit()
+        return [u.id for u in users]

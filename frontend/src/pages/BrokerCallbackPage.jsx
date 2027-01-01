@@ -4,11 +4,11 @@ import { useBrokerStore } from '../stores/useBrokerStore';
 import toast from 'react-hot-toast';
 
 /**
- * BrokerCallbackPage — handles OAuth redirect from any broker.
+ * BrokerCallbackPage — handles the redirect from Alice Blue and Zerodha.
+ * Zebu comes back through the server, see ZebuReturnPage.
  *
- * URL pattern: /broker/callback?broker=<zebu|aliceblue|zerodha>&...params
+ * URL pattern: /broker/callback?broker=<aliceblue|zerodha>&...params
  *
- * Zebu params:  susertoken, uid, actid, code/auth_code, state
  * Alice Blue:   code, state
  * Zerodha:      request_token, action=login, status=success, state (via state param)
  */
@@ -35,7 +35,7 @@ export default function BrokerCallbackPage() {
         const storedBroker = (() => {
             try { return localStorage.getItem('broker_oauth_broker'); } catch { return null; }
         })();
-        const broker = brokerParam || storedBroker || 'zebu';
+        const broker = brokerParam || storedBroker;
 
         let params;
 
@@ -69,20 +69,10 @@ export default function BrokerCallbackPage() {
             params = { authCode, state, brokerUserId: userId };
 
         } else {
-            // Zebu (MYNT OAuth) — redirect is ?code=... (state may not be echoed)
-            const susertoken = activeParams.get('susertoken') || '';
-            const uid = activeParams.get('uid') || '';
-            const actid = activeParams.get('actid') || '';
-            const authCode = activeParams.get('code') || activeParams.get('auth_code') || susertoken;
-            const state = activeParams.get('state') || localStorage.getItem('broker_oauth_state') || '';
-
-            if (!authCode) {
-                setStatus('error');
-                toast.error('Invalid Zebu callback — missing authorization code');
-                setTimeout(() => navigate('/select-broker'), 2500);
-                return;
-            }
-            params = { authCode, state, susertoken, uid, actid };
+            setStatus('error');
+            toast.error('This sign-in link is not valid. Please connect your broker again.');
+            setTimeout(() => navigate('/select-broker'), 2500);
+            return;
         }
 
         let cancelled = false;
@@ -92,8 +82,7 @@ export default function BrokerCallbackPage() {
                 await handleCallback(broker, params);
                 if (cancelled) return;
                 setStatus('success');
-                const brokerLabel = broker === 'aliceblue' ? 'Alice Blue'
-                    : broker === 'zerodha' ? 'Zerodha' : 'Zebu';
+                const brokerLabel = broker === 'aliceblue' ? 'Alice Blue' : 'Zerodha';
                 toast.success(`${brokerLabel} connected successfully!`);
                 localStorage.setItem('alphasync_onboarded', '1');
                 localStorage.removeItem('zerodha_oauth_state');

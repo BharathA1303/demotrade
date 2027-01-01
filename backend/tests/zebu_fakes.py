@@ -63,9 +63,6 @@ class FakeMynt:
             reply["refresh_token"] = f"refresh-{self.issued}"
         return reply
 
-    def _clientdetails(self, body):
-        return {"stat": "Ok", "actid": self.uid, "cliname": "Synthetic Person"}
-
     def _logout(self, body):
         return {"stat": "Ok"}
 

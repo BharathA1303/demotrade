@@ -44,16 +44,14 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
 
     # ── Zebu (MYNT) OAuth ─────────────────────────────────────────
-    # One PaperTrade-owned OAuth app. Server-side only. Zebu stays off until every
-    # setting is valid, see ZEBU_BROKER.md for the open provider confirmations.
+    # One PaperTrade-owned OAuth app. Server-side only. Zebu stays off until the
+    # switch is on and the id, secret and callback are valid.
     ZEBU_OAUTH_ENABLED: bool = False
     ZEBU_OAUTH_CLIENT_ID: str = ""
     ZEBU_OAUTH_CLIENT_SECRET: str = ""
     # Exact callback registered with MYNT, e.g. https://host/api/broker/zebu/callback
     ZEBU_OAUTH_REDIRECT_URI: str = ""
-    # Set true only after confirming that MYNT returns `state` on the callback.
-    ZEBU_OAUTH_STATE_CONFIRMED: bool = False
-    # Zebu does not publish the OAuth socket address. Blank keeps streaming off.
+    # Live feed address. Blank uses the known MYNT addresses, "off" disables the feed.
     ZEBU_OAUTH_WS_URL: str = ""
 
     # ── Alice Blue (ANT OpenAPI v2) ───────────────────────────────

@@ -29,6 +29,8 @@ CALLBACK_PATH = "/api/broker/zebu/callback"
 _HTTP_TIMEOUT = 10.0
 _CALL_DEADLINE = 15.0
 _MAX_LIFETIME_SECONDS = 366 * 24 * 3600
+# Larger `expires_in` values are a point in time, not a duration.
+_EPOCH_FROM = 1_000_000_000
 
 
 class ZebuOAuthError(Exception):
@@ -111,9 +113,6 @@ def config_problems() -> list[str]:
             problems.append("ZEBU_OAUTH_REDIRECT_URI must use https")
         if parts.path != CALLBACK_PATH or parts.query or parts.fragment or parts.username:
             problems.append(f"ZEBU_OAUTH_REDIRECT_URI must be an exact URL ending in {CALLBACK_PATH}")
-    if not settings.ZEBU_OAUTH_STATE_CONFIRMED:
-        # Without a returned state, a code cannot be tied to the attempt that asked for it.
-        problems.append("ZEBU_OAUTH_STATE_CONFIRMED is false (MYNT must return the state parameter)")
     return problems
 
 
@@ -185,16 +184,22 @@ def _is_invalid_grant(data: dict) -> bool:
 
 
 def _parse_expiry(raw) -> Optional[datetime]:
-    """`expires_in` is documented as a string of seconds. None means Zebu did not say."""
+    """
+    Zebu documents `expires_in` as seconds ("3600") on one page and shows a Unix time
+    ("1767349167") in the sample on another. None means Zebu did not say.
+    """
     if raw is None or raw == "":
         return None
     try:
         seconds = int(str(raw).strip())
     except ValueError:
         raise ZebuContractError("expires_in is not a number") from None
+    now = datetime.now(timezone.utc)
+    if seconds >= _EPOCH_FROM:
+        seconds -= int(now.timestamp())
     if not 0 < seconds <= _MAX_LIFETIME_SECONDS:
         raise ZebuContractError("expires_in is out of range")
-    return datetime.now(timezone.utc) + timedelta(seconds=seconds)
+    return now + timedelta(seconds=seconds)
 
 
 def _text(value) -> Optional[str]:
@@ -209,7 +214,7 @@ def _parse_tokens(data: dict) -> ZebuTokens:
         access_token=access_token,
         refresh_token=_text(data.get("refresh_token")),
         expires_at=_parse_expiry(data.get("expires_in")),
-        uid=_text(data.get("uid")),
+        uid=_text(data.get("uid")) or _text(data.get("USERID")),
         actid=_text(data.get("actid")),
     )
 
@@ -222,7 +227,11 @@ async def exchange_code(config: ZebuConfig, code: str) -> ZebuTokens:
     data = await _post("/GenAcsTok", {"code": code, "checksum": checksum})
     if data.get("stat") != "Ok":
         raise ZebuInvalidGrant("code refused")
-    return _parse_tokens(data)
+    tokens = _parse_tokens(data)
+    if not (tokens.uid or tokens.actid):
+        # Field names only, to see what Zebu sent without logging any of it
+        logger.warning("Zebu GenAcsTok reply names no account. Fields: %s", sorted(data))
+    return tokens
 
 
 async def refresh_tokens(refresh_token: str) -> ZebuTokens:
@@ -234,25 +243,15 @@ async def refresh_tokens(refresh_token: str) -> ZebuTokens:
     return _parse_tokens(data)
 
 
-async def resolve_identity(tokens: ZebuTokens) -> ZebuIdentity:
+def resolve_identity(tokens: ZebuTokens) -> ZebuIdentity:
     """
-    Ask Zebu which account the token belongs to.
-
-    ClientDetails needs a `uid` in the request, and only Zebu's own token response may
-    supply it. The documented sample does not include one, so without it we stop here.
+    The account Zebu named in its own reply to our code exchange. That reply comes straight
+    from Zebu over TLS, so nothing the browser sent can influence it.
     """
-    if not tokens.uid:
-        raise ZebuIdentityUnavailable("token response has no uid")
-    requested = tokens.actid or tokens.uid
-    data = await _post(
-        "/ClientDetails",
-        {"uid": tokens.uid, "actid": requested, "brkname": "ZEBU"},
-        bearer=tokens.access_token,
-    )
-    actid = _text(data.get("actid"))
-    if data.get("stat") != "Ok" or not actid or actid.upper() != requested.upper():
-        raise ZebuIdentityUnavailable("account could not be verified")
-    return ZebuIdentity(uid=tokens.uid, actid=actid)
+    uid = tokens.uid or tokens.actid
+    if not uid:
+        raise ZebuIdentityUnavailable("token response names no account")
+    return ZebuIdentity(uid=uid, actid=tokens.actid or uid)
 
 
 async def logout(access_token: str, uid: str) -> bool:

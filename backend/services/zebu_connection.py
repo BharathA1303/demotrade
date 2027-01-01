@@ -197,13 +197,18 @@ async def receive_callback(
 
     The browser redirect carries no PaperTrade login, so nothing is linked here. The code
     is kept, encrypted, until the signed-in user finishes in `complete`.
+
+    MYNT's sign-in page reads only `client_id` and drops `state`, so the attempt is found
+    by the HttpOnly cookie of the browser that started it. A `state` that does come back
+    has to match. Because a code alone does not prove whose sign-in it was, `complete` asks
+    the user to confirm any account that is not already linked.
     """
-    if not state or not browser:
+    if not browser:
         return "invalid", None
     attempt = await db.scalar(
-        select(Attempt).where(Attempt.state_hash == _hash(state), Attempt.broker == BROKER)
+        select(Attempt).where(Attempt.browser_hash == _hash(browser), Attempt.broker == BROKER)
     )
-    if attempt is None or not hmac.compare_digest(attempt.browser_hash, _hash(browser)):
+    if attempt is None or (state and not hmac.compare_digest(attempt.state_hash, _hash(state))):
         return "invalid", None
     target = attempt.return_to
     if _aware(attempt.expires_at) <= _now():
@@ -255,7 +260,7 @@ async def _close(db: AsyncSession, attempt_id, status: str) -> None:
 
 
 async def complete(
-    db: AsyncSession, user_id, browser: str, *, confirm_change: bool = False
+    db: AsyncSession, user_id, browser: str, *, confirm_account: bool = False
 ) -> dict:
     """Finish an attempt for the signed-in user who started it."""
     config = zebu_oauth.get_config()
@@ -275,8 +280,8 @@ async def complete(
     if attempt.status == "awaiting_confirmation":
         saved = decrypt_json(attempt.result_enc)
         identity = ZebuIdentity(saved["uid"], saved["actid"])
-        if not confirm_change:
-            return await _ask_about_change(db, user_id, identity, target)
+        if not confirm_account:
+            return await _ask_about_account(db, user_id, identity, target)
         expires = saved["expires_at"]
         tokens = ZebuTokens(
             access_token=saved["access_token"],
@@ -302,14 +307,14 @@ async def complete(
 
     try:
         tokens = await zebu_oauth.exchange_code(config, code)
-        identity = await zebu_oauth.resolve_identity(tokens)
+        identity = zebu_oauth.resolve_identity(tokens)
     except ZebuOAuthError as e:
         logger.warning("Zebu sign-in did not complete: %s", e.code)
         await _close(db, attempt_id, "failed")
         raise
 
     account = await _account(db, user_id)
-    if _is_oauth(account) and account.broker_user_id not in (None, identity.actid):
+    if not (_is_oauth(account) and account.broker_user_id == identity.actid):
         held = await _update(
             db,
             Attempt,
@@ -330,19 +335,21 @@ async def complete(
         )
         await db.commit()
         if not held:
+            await _revoke_if_unlinked(user_id, tokens.access_token, identity.uid)
             raise AttemptError("superseded")
-        return await _ask_about_change(db, user_id, identity, target)
+        return await _ask_about_account(db, user_id, identity, target)
 
     await _link(db, attempt, "exchanging", tokens, identity)
     return {"result": "connected", "return_to": target, "new_link": True}
 
 
-async def _ask_about_change(db, user_id, identity: ZebuIdentity, target: str) -> dict:
+async def _ask_about_account(db, user_id, identity: ZebuIdentity, target: str) -> dict:
+    """`current_account` is None when no Zebu account was linked before."""
     account = await _account(db, user_id)
     return {
-        "result": "confirm_account_change",
+        "result": "confirm_account",
         "return_to": target,
-        "current_account": mask_account(account.broker_user_id if account else None),
+        "current_account": mask_account(account.broker_user_id) if _is_oauth(account) else None,
         "new_account": mask_account(identity.actid),
     }
 
@@ -407,7 +414,11 @@ async def _revoke_if_unlinked(user_id, token: str, uid: str) -> None:
 
 async def cancel(db: AsyncSession, user_id, browser: str) -> None:
     attempt = await _own_attempt(db, user_id, browser)
+    waiting = attempt.status == "awaiting_confirmation" and attempt.result_enc
+    saved = decrypt_json(attempt.result_enc) if waiting else None
     await _close(db, attempt.id, "cancelled")
+    if saved:  # the account was turned down, so its token has no use
+        await _revoke_if_unlinked(user_id, saved["access_token"], saved["uid"])
 
 
 # ── Using and renewing the session ──────────────────────────────────

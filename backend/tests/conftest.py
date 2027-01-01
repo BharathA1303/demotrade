@@ -95,11 +95,10 @@ def mynt(monkeypatch):
     monkeypatch.setattr(zebu_oauth, "http_client", fake.client)
     for name, value in {
         "ZEBU_OAUTH_ENABLED": True,
-        "ZEBU_OAUTH_STATE_CONFIRMED": True,
         "ZEBU_OAUTH_CLIENT_ID": CLIENT_ID,
         "ZEBU_OAUTH_CLIENT_SECRET": SECRET,
         "ZEBU_OAUTH_REDIRECT_URI": REDIRECT,
-        "ZEBU_OAUTH_WS_URL": "",
+        "ZEBU_OAUTH_WS_URL": "off",
     }.items():
         monkeypatch.setattr(settings, name, value)
     return fake

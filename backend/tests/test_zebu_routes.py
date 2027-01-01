@@ -16,7 +16,7 @@ from models.broker import BrokerAccount
 from models.user import User
 from services.broker_crypto import encrypt_json, encrypt_token
 from services.broker_session import BrokerSessionManager, broker_session_manager
-from zebu_fakes import SECRET, state_of
+from zebu_fakes import SECRET
 
 pytestmark = pytest.mark.asyncio
 
@@ -63,8 +63,16 @@ async def go_to_mynt(web, return_to="brokers"):
 
 
 async def come_back(web, started, **params):
-    params = {"state": state_of(started.json()["redirect_url"]), **(params or {"code": "code-1"})}
-    return await web.get("/api/broker/zebu/callback", params=params)
+    """MYNT's redirect carries the code and nothing else: it drops `state`."""
+    return await web.get("/api/broker/zebu/callback", params=params or {"code": "code-1"})
+
+
+async def finish(web):
+    """What the return page does, including the user's "yes, that is my account"."""
+    asked = await web.post("/api/broker/zebu/complete", json={})
+    if asked.json().get("result") != "confirm_account":
+        return asked
+    return await web.post("/api/broker/zebu/complete", json={"confirm_account": True})
 
 
 async def zebu(web):
@@ -90,7 +98,10 @@ async def test_full_journey_from_both_pages(web, mynt, entry):
     # Coming back is not being connected
     assert (await zebu(web))["state"] == "disconnected" and mynt.calls == []
 
-    done = await web.post("/api/broker/zebu/complete", json={})
+    asked = await web.post("/api/broker/zebu/complete", json={})
+    assert asked.json() == {"result": "confirm_account", "return_to": entry, "current_account": None, "new_account": "•••••001"}
+    assert (await zebu(web))["state"] == "disconnected"
+    done = await web.post("/api/broker/zebu/complete", json={"confirm_account": True})
     assert done.status_code == 200 and done.json()["return_to"] == entry
     assert "access-1" not in done.text and "FAKE0001" not in done.text
     status = await zebu(web)
@@ -136,12 +147,12 @@ async def test_changed_papertrade_user(web, mynt, people):
 
 async def test_account_change_is_confirmed(web, mynt):
     await come_back(web, await go_to_mynt(web))
-    await web.post("/api/broker/zebu/complete", json={})
+    await finish(web)
     mynt.uid = "FAKE0002"
     await come_back(web, await go_to_mynt(web), code="code-2")
     asked = (await web.post("/api/broker/zebu/complete", json={})).json()
-    assert asked["result"] == "confirm_account_change"
-    done = await web.post("/api/broker/zebu/complete", json={"confirm_account_change": True})
+    assert asked["result"] == "confirm_account"
+    done = await web.post("/api/broker/zebu/complete", json={"confirm_account": True})
     assert done.json()["status"]["broker_user_id"] == "•••••002"
 
 
@@ -149,7 +160,7 @@ async def test_refresh_route(web, mynt):
     r = await web.post("/api/broker/zebu/refresh")
     assert r.status_code == 409 and r.json()["code"] == "reconnect_required"
     await come_back(web, await go_to_mynt(web))
-    await web.post("/api/broker/zebu/complete", json={})
+    await finish(web)
     assert (await web.post("/api/broker/zebu/refresh")).json()["status"]["state"] == "connected"
 
 

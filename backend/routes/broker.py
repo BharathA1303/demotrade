@@ -60,7 +60,7 @@ async def _get_cached_server_ip():
 
 
 class ZebuCompleteRequest(BaseModel):
-    confirm_account_change: bool = False
+    confirm_account: bool = False
 
 
 class AliceBluCallbackRequest(BaseModel):
@@ -200,7 +200,7 @@ async def zebu_complete(
             db,
             user_id,
             request.cookies.get(_ZEBU_COOKIE, ""),
-            confirm_change=body.confirm_account_change,
+            confirm_account=body.confirm_account,
         )
     except zebu_oauth.ZebuOAuthError as e:
         # While another tab is finishing, the cookie is still needed.

@@ -622,16 +622,16 @@ BrokerSessionManager (singleton)
 ```
 
 ### Zebu OAuth Flow
-OAuth is the only way to connect Zebu. Details and open provider questions: `ZEBU_BROKER.md`.
+OAuth is the only way to connect Zebu. Details: `ZEBU_BROKER.md`.
 
 1. **Start**: `GET /api/broker/zebu/connect` → Save a 10-minute, single-use attempt tied to user, browser cookie and connection version. Return the MYNT URL
 2. **Callback**: `GET /api/broker/zebu/callback` → Match state and cookie, keep the code encrypted, move the browser to `/broker/zebu/return`
-3. **Complete**: `POST /api/broker/zebu/complete` → Same signed-in user only. Exchange the code once, verify the account with Zebu, store encrypted tokens, start the session
+3. **Complete**: `POST /api/broker/zebu/complete` → Same signed-in user only. Exchange the code once, read the account from Zebu's reply, ask the user to confirm an account that is not linked yet, store encrypted tokens, start the session
 4. **Disconnect**: `DELETE /api/broker/zebu/disconnect` → Invalidate attempts and renewals in progress, stop the feed, delete tokens, log out at Zebu
 
 ### Zebu Provider
 - **REST**: `https://go.mynt.in/NorenWClientAPI`, `Authorization: Bearer`, documented market-data routes only
-- **WebSocket**: `ZEBU_OAUTH_WS_URL`, `susertoken` login, live only after the `ck` acknowledgement. Blank means no live feed
+- **WebSocket**: `ZEBU_OAUTH_WS_URL`, `susertoken` login, live only after the `ck` acknowledgement. Blank tries the known MYNT addresses, `off` disables the feed
 - **Recovery**: One task per session, exponential backoff (1s to 60s), each symbol resubscribed once
 - **Isolation**: A user's token never serves another user
 
@@ -1612,7 +1612,6 @@ SMA Crossover, EMA Crossover, RSI Momentum, MACD Histogram, Bollinger Bands, ADX
 | `ZEBU_OAUTH_CLIENT_ID` | For Zebu | PaperTrade's MYNT OAuth app |
 | `ZEBU_OAUTH_CLIENT_SECRET` | For Zebu | Its secret, server only |
 | `ZEBU_OAUTH_REDIRECT_URI` | For Zebu | Exact callback registered with MYNT |
-| `ZEBU_OAUTH_STATE_CONFIRMED` | For Zebu (default: false) | MYNT is confirmed to return `state` |
 | `ZEBU_OAUTH_WS_URL` | No | OAuth socket address. Blank: no live feed |
 | `GROK_API_KEY` | No | Grok AI API key (AI Mentor feature) |
 | `FIREBASE_CREDENTIALS_JSON` | No | Firebase service account path |

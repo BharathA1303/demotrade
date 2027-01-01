@@ -178,13 +178,13 @@ export const useBrokerStore = create((set, get) => ({
     resetZebuRedirect: () => set({ zebuRedirecting: false }),
 
     /** Finish after MYNT sent the browser back. Only the server decides whether it worked. */
-    completeZebu: (confirmAccountChange = false) => {
+    completeZebu: (confirmAccount = false) => {
         zebuCompletion ??= (async () => {
             try {
                 for (let attempt = 0; ; attempt += 1) {
                     try {
                         const res = await api.post('/broker/zebu/complete', {
-                            confirm_account_change: confirmAccountChange,
+                            confirm_account: confirmAccount,
                         });
                         if (res.data.status) {
                             get()._setBroker('zebu', readZebu(res.data.status));

@@ -37,7 +37,11 @@ async def finish(factory, user_id, browser, **kw):
 
 
 async def connect(factory, user_id):
-    return await finish(factory, user_id, await begin(factory, user_id))
+    browser = await begin(factory, user_id)
+    result = await finish(factory, user_id, browser)
+    if result["result"] == "confirm_account":
+        result = await finish(factory, user_id, browser, confirm_account=True)
+    return result
 
 
 async def row(factory, user_id, broker="zebu") -> BrokerAccount:
@@ -75,7 +79,6 @@ async def state(factory, user_id):
     "name,value",
     [
         ("ZEBU_OAUTH_ENABLED", False),
-        ("ZEBU_OAUTH_STATE_CONFIRMED", False),
         ("ZEBU_OAUTH_CLIENT_ID", " "),
         ("ZEBU_OAUTH_CLIENT_SECRET", ""),
         ("ZEBU_OAUTH_REDIRECT_URI", ""),
@@ -107,10 +110,7 @@ async def test_connect_sends_the_documented_request_and_stores_only_ciphertext(
     assert route == "GenAcsTok" and body == {"code": "code-1", "checksum": checksum}
     assert request.headers["content-type"] == "text/plain"
     assert "authorization" not in request.headers
-    route, body, request = mynt.calls[1]
-    assert route == "ClientDetails" and body["uid"] == "FAKE0001"
-    assert request.headers["authorization"] == "Bearer access-1"
-    assert len(mynt.calls) == 2
+    assert len(mynt.calls) == 1
 
     account = await row(file_db, people[0])
     assert decrypt_token(account.access_token_enc) == "access-1"
@@ -138,7 +138,7 @@ async def test_authorize_url_carries_only_client_id_and_state(mynt, file_db, peo
 async def test_callback_needs_matching_state_and_browser(mynt, file_db, people):
     async with file_db() as db:
         url, browser = await zc.start(db, people[0], "brokers")
-        for bad_state, bad_browser in (("", browser), ("x", browser), (state_of(url), "other"), (state_of(url), "")):
+        for bad_state, bad_browser in (("x", browser), (state_of(url), "other"), (state_of(url), ""), ("", "other"), ("", "")):
             assert (
                 await zc.receive_callback(
                     db, state=bad_state, code="c", denied=False, browser=bad_browser
@@ -185,7 +185,7 @@ async def test_newer_attempt_replaces_older(mynt, file_db, people):
     new = await begin(file_db, people[0], "code-2")
     with pytest.raises(zc.AttemptError):
         await finish(file_db, people[0], old)
-    assert (await finish(file_db, people[0], new))["result"] == "connected"
+    assert (await finish(file_db, people[0], new))["result"] == "confirm_account"
 
 
 async def test_another_papertrade_user_cannot_finish(mynt, file_db, people):
@@ -205,6 +205,7 @@ async def test_parallel_and_repeated_completion_exchange_once(mynt, file_db, peo
     good = [r for r in results if isinstance(r, dict)]
     assert good and all(isinstance(r, (dict, zc.AttemptError)) for r in results)
     assert mynt.count("GenAcsTok") == 1
+    assert (await finish(file_db, people[0], browser, confirm_account=True))["new_link"]
     again = await finish(file_db, people[0], browser)
     assert again["result"] == "connected" and not again["new_link"]
     assert mynt.count("GenAcsTok") == 1
@@ -219,10 +220,8 @@ async def test_parallel_and_repeated_completion_exchange_once(mynt, file_db, peo
         ("GenAcsTok", httpx.Response(200, text="<html>"), "unexpected_response"),
         ("GenAcsTok", {"stat": "Ok"}, "unexpected_response"),
         ("GenAcsTok", {"stat": "Ok", "access_token": "a", "uid": "U", "expires_in": "soon"}, "unexpected_response"),
-        # Exactly what the public documentation shows: no uid, so no proof of identity
+        ("GenAcsTok", {"stat": "Ok", "access_token": "a", "uid": "U", "expires_in": "1400000000"}, "unexpected_response"),
         ("GenAcsTok", {"stat": "Ok", "access_token": "a", "refresh_token": "r", "expires_in": "3600"}, "identity_unverified"),
-        ("ClientDetails", {"stat": "Ok", "actid": "SOMEONE"}, "identity_unverified"),
-        ("ClientDetails", {"stat": "Not_Ok", "emsg": "no"}, "identity_unverified"),
     ],
 )
 async def test_failed_exchange_links_nothing_and_is_not_retried(
@@ -244,16 +243,57 @@ async def test_failed_exchange_links_nothing_and_is_not_retried(
     assert (await state(file_db, people[0]))["state"] == "connected"
 
 
+async def test_first_link_without_state_waits_for_the_owner(mynt, file_db, people):
+    """MYNT drops `state`. The cookie finds the attempt, and the user confirms the account."""
+    async with file_db() as db:
+        _, browser = await zc.start(db, people[0], "brokers")
+        back = await zc.receive_callback(db, state="", code="code-1", denied=False, browser=browser)
+    assert back == ("continue", "brokers")
+    asked = await finish(file_db, people[0], browser)
+    assert (asked["result"], asked["current_account"], asked["new_account"]) == ("confirm_account", None, "•••••001")
+    assert (await state(file_db, people[0]))["state"] == "disconnected"
+    with pytest.raises(zc.AttemptError, match="user_changed"):
+        await finish(file_db, people[1], browser, confirm_account=True)
+    await connect(file_db, people[0])
+
+    # Signing in again with the account already linked needs no question
+    assert (await finish(file_db, people[0], await begin(file_db, people[0])))["result"] == "connected"
+
+
+async def test_turning_down_the_account_drops_its_token(mynt, file_db, people):
+    browser = await begin(file_db, people[0])
+    await finish(file_db, people[0], browser)
+    async with file_db() as db:
+        await zc.cancel(db, people[0], browser)
+    assert mynt.count("Logout") == 1
+    with pytest.raises(zc.AttemptError):
+        await finish(file_db, people[0], browser, confirm_account=True)
+    assert (await state(file_db, people[0]))["state"] == "disconnected"
+
+
+async def test_reply_from_the_zebu_users_page(mynt, file_db, people):
+    """That sample names the account and gives the expiry as a Unix time."""
+    ends = int(datetime.now(timezone.utc).timestamp()) + 86400
+    mynt.replies["GenAcsTok"] = {
+        "stat": "Ok", "USERID": "FAKE0001", "actid": "FAKE0001", "access_token": "a",
+        "refresh_token": "r", "expires_in": str(ends), "susertoken": "a",
+    }
+    await connect(file_db, people[0])
+    account = await row(file_db, people[0])
+    assert account.broker_user_id == "FAKE0001"
+    assert abs(zc._aware(account.token_expiry).timestamp() - ends) < 3
+
+
 async def test_different_broker_account_needs_confirmation(mynt, file_db, people):
     await connect(file_db, people[0])
     mynt.uid = "FAKE0002"
     browser = await begin(file_db, people[0], "code-2")
     asked = await finish(file_db, people[0], browser)
-    assert asked["result"] == "confirm_account_change"
+    assert asked["result"] == "confirm_account"
     assert (asked["current_account"], asked["new_account"]) == ("•••••001", "•••••002")
     assert (await row(file_db, people[0])).broker_user_id == "FAKE0001"
 
-    assert (await finish(file_db, people[0], browser, confirm_change=True))["new_link"]
+    assert (await finish(file_db, people[0], browser, confirm_account=True))["new_link"]
     assert (await row(file_db, people[0])).broker_user_id == "FAKE0002"
     assert mynt.count("GenAcsTok") == 2
 
@@ -266,7 +306,7 @@ async def test_cancelling_an_account_change_keeps_the_old_account(mynt, file_db,
     async with file_db() as db:
         await zc.cancel(db, people[0], browser)
     with pytest.raises(zc.AttemptError):
-        await finish(file_db, people[0], browser, confirm_change=True)
+        await finish(file_db, people[0], browser, confirm_account=True)
     assert (await row(file_db, people[0])).broker_user_id == "FAKE0001"
 
 
@@ -277,7 +317,7 @@ async def test_disconnect_beats_a_sign_in_still_running(mynt, file_db, people):
         arrived.set()
         await release.wait()
 
-    mynt.replies["ClientDetails"] = slow
+    mynt.replies["GenAcsTok"] = slow
     browser = await begin(file_db, people[0])
     task = asyncio.create_task(finish(file_db, people[0], browser))
     await asyncio.wait_for(arrived.wait(), 5)

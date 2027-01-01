@@ -90,7 +90,6 @@ Optional .env additions follow. Omit unused entries. Use single quotes around va
 ZEBU_OAUTH_ENABLED=false
 ZEBU_OAUTH_CLIENT_ID=
 ZEBU_OAUTH_CLIENT_SECRET=
-ZEBU_OAUTH_STATE_CONFIRMED=false
 ZEBU_OAUTH_WS_URL=
 STRICT_ZEBU_MARKET_DATA=false
 ALICE_BLUE_APP_ID=
@@ -187,7 +186,7 @@ For a failed rollout, inspect Actions and container logs. A failed health check 
 
 Zebu sign-in is OAuth only. The code is safe to deploy while Zebu is off, which is the default: users see "Zebu is not available" and every other broker works as before.
 
-Do not switch it on until Zebu has confirmed the points marked as blockers in section 2 of `ZEBU_BROKER.md` and the staging checklist in the same file has passed.
+After switching it on, sign in with your own Zebu account first and go through the staging checklist in `ZEBU_BROKER.md` before telling users.
 
 1. Take a database backup. It still holds old encrypted Zebu passwords, so keep it access-restricted and delete it once the rollout is accepted, at most 30 days later. Apply the same limit to older automatic backups.
 2. Deploy with `ZEBU_OAUTH_ENABLED=false`. Startup adds the new columns and the `broker_oauth_transactions` table. Alembic revision `010_zebu_oauth` holds the same change. From this moment old Zebu sessions are ignored and old pages get HTTP 410 for password, credential and token requests, without the server reading what they sent. They keep working for other brokers and pick up the new screens on reload. The HTML is served with `no-store`, so no cache has to be purged.
@@ -200,8 +199,8 @@ Do not switch it on until Zebu has confirmed the points marked as blockers in se
    $compose exec demo-backend python -m tools.cleanup_legacy_zebu --apply
    ```
 
-4. Register `https://papertrade.ddns.net/api/broker/zebu/callback` in the MYNT portal. If MYNT asks for an IP address, use the VM's outbound address.
-5. Put the client id and secret in the VM's `.env`, set the remaining `ZEBU_OAUTH_*` values, and delete the old `ZEBU_API_*`, `ZEBU_VENDOR_CODE`, `ZEBU_WS_URL` and `ZEBU_REDIRECT_URI` lines. Recreate the backend with the command in section 2. The log says either `Zebu sign-in is ON` or which setting is wrong.
+4. Register `https://papertrade.ddns.net/api/broker/zebu/callback` in the MYNT portal. MYNT also requires a primary IP address: use the VM's outbound address (`curl -s https://api.ipify.org` on the VM).
+5. Put the client id and secret in the VM's `.env`, set `ZEBU_OAUTH_ENABLED=true`, leave `ZEBU_OAUTH_WS_URL` blank, and delete the old `ZEBU_API_*`, `ZEBU_VENDOR_CODE`, `ZEBU_WS_URL` and `ZEBU_REDIRECT_URI` lines. Recreate the backend with the command in section 2. The log says either `Zebu sign-in is ON` or which setting is wrong.
 
 **Rollback.** Set `ZEBU_OAUTH_ENABLED=false` and recreate the backend. Zebu disappears cleanly, stored sessions stay encrypted and unused, and nothing falls back to passwords. Prefer this over an older image: an older image brings the password form back. If one is unavoidable, run the cleanup with `--apply` first and block the old endpoints in Nginx while it runs:
 

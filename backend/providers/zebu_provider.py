@@ -18,7 +18,8 @@ import logging
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Awaitable, Callable, Optional
+from typing import Awaitable, Callable, Optional, Sequence
+from urllib.parse import urlsplit
 
 import websockets
 from websockets.exceptions import ConnectionClosed
@@ -74,6 +75,8 @@ class ZebuProvider(MarketProvider):
     RENEWAL_COOLDOWN = 300.0  # a token that was just renewed is not renewed again
     RENEWAL_RETRY = 30.0
     REST_CONCURRENCY = 5
+    SOURCES = ("API", "WEB")  # MYNT's own OAuth page uses API, the socket docs say WEB
+    HEARTBEAT_INTERVAL = 30.0
 
     QUOTE_STALE_SECONDS = 20.0
 
@@ -82,14 +85,16 @@ class ZebuProvider(MarketProvider):
         user_id: str,
         account_id: str,
         session_token: str,
-        ws_url: str = "",
+        ws_urls: Sequence[str] = (),
         redis_client=None,
         renew_token: Optional[Callable[[str], Awaitable[Optional[str]]]] = None,
     ):
         self._user_id = user_id
         self._account_id = account_id
         self._session_token = session_token
-        self._ws_url = ws_url
+        # Zebu publishes neither the address nor the `source` for OAuth tokens. Each
+        # combination is tried in turn until Zebu acknowledges one, which is then kept.
+        self._endpoints = [(url, source) for source in self.SOURCES for url in ws_urls]
         self._redis: Optional[object] = redis_client
         # Given the token Zebu refused, returns a new one or None.
         self._renew_token_cb = renew_token
@@ -116,8 +121,8 @@ class ZebuProvider(MarketProvider):
     async def start(self) -> None:
         self._running = True
         self._started_at = time.time()
-        if not self._ws_url:
-            logger.info("Zebu live feed is off: ZEBU_OAUTH_WS_URL is not set")
+        if not self._endpoints:
+            logger.info("Zebu live feed is off")
             return
         self._start_stream()
 
@@ -147,7 +152,7 @@ class ZebuProvider(MarketProvider):
         if session_token == self._session_token:
             return
         self._session_token = session_token
-        if self._running and self._ws_url:
+        if self._running and self._endpoints:
             await self._stop_stream()
             self._consecutive_failures = 0
             self._start_stream()
@@ -173,7 +178,7 @@ class ZebuProvider(MarketProvider):
     @property
     def feed_state(self) -> str:
         """Health of live prices, separate from whether the user is signed in."""
-        if not self._ws_url:
+        if not self._endpoints:
             return "not_enabled"
         if self._status == ProviderStatus.CONNECTED:
             return "live"
@@ -201,6 +206,8 @@ class ZebuProvider(MarketProvider):
                 logger.warning(f"Zebu socket failed: {type(e).__name__}")
 
             self._ws = None
+            if self._status != ProviderStatus.CONNECTED:  # never got as far as the ack
+                self._endpoints.append(self._endpoints.pop(0))
             self._consecutive_failures += 1
             self._reconnect_count += 1
             self._status = (
@@ -217,8 +224,9 @@ class ZebuProvider(MarketProvider):
 
     async def _run_socket(self) -> None:
         # Pings are sent by the library, which closes the socket when they go unanswered.
+        url, source = self._endpoints[0]
         async with websockets.connect(
-            self._ws_url,
+            url,
             ping_interval=self.PING_INTERVAL,
             ping_timeout=self.PING_TIMEOUT,
             close_timeout=2,
@@ -229,8 +237,9 @@ class ZebuProvider(MarketProvider):
                 "t": "c",
                 "uid": self._user_id,
                 "actid": self._account_id,
-                "source": "WEB",
+                "source": source,
                 "susertoken": self._session_token,
+                "accesstoken": self._session_token,
             }
             await self._send(login)
             try:
@@ -249,18 +258,32 @@ class ZebuProvider(MarketProvider):
             resolved = {s for s in self._unresolved_symbols if canonical_to_zebu(s)}
             self._unresolved_symbols -= resolved
             self._subscribed_symbols |= resolved
-            logger.info(f"Zebu feed live, {len(self._subscribed_symbols)} symbols")
+            logger.info(
+                f"Zebu feed live, {len(self._subscribed_symbols)} symbols, "
+                f"{urlsplit(url).path} source={source}"
+            )
             await self._send_scrips("t", self._subscribed_symbols)
 
-            async for raw in ws:
-                try:
-                    data = json.loads(raw)
-                    if data.get("t") in ("tk", "tf"):
-                        await self._handle_tick(data)
-                except ValueError:
-                    logger.warning("Zebu sent a message that is not JSON")
-                except Exception as e:
-                    logger.error(f"Zebu tick processing error: {e}", exc_info=True)
+            heartbeat = asyncio.create_task(self._heartbeat())
+            try:
+                async for raw in ws:
+                    try:
+                        data = json.loads(raw)
+                        if data.get("t") in ("tk", "tf"):
+                            await self._handle_tick(data)
+                    except ValueError:
+                        logger.warning("Zebu sent a message that is not JSON")
+                    except Exception as e:
+                        logger.error(f"Zebu tick processing error: {e}", exc_info=True)
+            finally:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)
+
+    async def _heartbeat(self) -> None:
+        """MYNT's own client sends this message to keep the feed open."""
+        while True:
+            await asyncio.sleep(self.HEARTBEAT_INTERVAL)
+            await self._send({"t": "h"})
 
     async def _send(self, message: dict) -> None:
         if is_safe_websocket_message(message):
@@ -756,7 +779,7 @@ class ZebuProvider(MarketProvider):
         from config.settings import settings
 
         quote = None
-        if not settings.STRICT_ZEBU_MARKET_DATA or not self._ws_url:
+        if not settings.STRICT_ZEBU_MARKET_DATA or not self._endpoints:
             quote = await self.get_rest_quote(symbol)
 
         # 3. Subscribe, so the next quotes arrive as ticks

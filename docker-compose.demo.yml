@@ -40,7 +40,6 @@ services:
       - ZEBU_OAUTH_CLIENT_ID=${ZEBU_OAUTH_CLIENT_ID:-}
       - ZEBU_OAUTH_CLIENT_SECRET=${ZEBU_OAUTH_CLIENT_SECRET:-}
       - ZEBU_OAUTH_REDIRECT_URI=${ZEBU_OAUTH_REDIRECT_URI:-${PUBLIC_ORIGIN:-https://papertrade.ddns.net}/api/broker/zebu/callback}
-      - ZEBU_OAUTH_STATE_CONFIRMED=${ZEBU_OAUTH_STATE_CONFIRMED:-false}
       - ZEBU_OAUTH_WS_URL=${ZEBU_OAUTH_WS_URL:-}
       - ALICE_BLUE_REDIRECT_URI=${ALICE_BLUE_REDIRECT_URI:-${PUBLIC_ORIGIN:-https://papertrade.ddns.net}/broker/callback}
       - FIREBASE_CREDENTIALS_PATH=/app/firebase-credentials.json

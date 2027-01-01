@@ -170,7 +170,7 @@ describe("coming back from MYNT", () => {
       api.post.mockResolvedValue({ data: { result: "connected", status: { available: true, ...connected() } } });
       open(`/broker/zebu/return?result=continue&from=${from}`);
       await screen.findByText("Zebu is connected");
-      expect(api.post.mock.calls).toEqual([["/broker/zebu/complete", { confirm_account_change: false }]]);
+      expect(api.post.mock.calls).toEqual([["/broker/zebu/complete", { confirm_account: false }]]);
       await screen.findByText(landed, {}, { timeout: 3000 });
     },
   );
@@ -216,18 +216,41 @@ describe("coming back from MYNT", () => {
 
   it("asks before changing to another Zebu account", async () => {
     serve({ "/broker/all-status": server(connected()) });
-    api.post.mockResolvedValueOnce({ data: { result: "confirm_account_change", current_account: "•001", new_account: "•002" } });
+    api.post.mockResolvedValueOnce({ data: { result: "confirm_account", current_account: "•001", new_account: "•002" } });
     open("/broker/zebu/return?result=continue&from=brokers");
     await screen.findByText("Use a different Zebu account?");
     api.post.mockResolvedValueOnce({ data: { result: "connected", status: { available: true, ...connected() } } });
     fireEvent.click(screen.getByRole("button", { name: "Use •002" }));
     await screen.findByText("Zebu is connected");
-    expect(api.post.mock.calls.at(-1)).toEqual(["/broker/zebu/complete", { confirm_account_change: true }]);
+    expect(api.post.mock.calls.at(-1)).toEqual(["/broker/zebu/complete", { confirm_account: true }]);
+  });
+
+  it("asks whose account it is the first time", async () => {
+    serve({ "/broker/all-status": server() });
+    api.post.mockResolvedValueOnce({ data: { result: "confirm_account", current_account: null, new_account: "•001" } });
+    open("/broker/zebu/return?result=continue&from=onboarding");
+    await screen.findByText("Is this your Zebu account?");
+    expect(screen.getByText("You signed in on MYNT as •001.")).toBeTruthy();
+    expect(localStorage.getItem("alphasync_onboarded")).toBeNull();
+    api.post.mockResolvedValueOnce({ data: { result: "connected", status: { available: true, ...connected() } } });
+    fireEvent.click(screen.getByRole("button", { name: "Yes, connect it" }));
+    await screen.findByText("Zebu is connected");
+    expect(api.post.mock.calls.at(-1)).toEqual(["/broker/zebu/complete", { confirm_account: true }]);
+  });
+
+  it("links nothing when the account is not theirs", async () => {
+    serve({ "/broker/all-status": server() });
+    api.post.mockResolvedValueOnce({ data: { result: "confirm_account", current_account: null, new_account: "•009" } });
+    open("/broker/zebu/return?result=continue&from=brokers");
+    api.post.mockResolvedValueOnce({ data: {} });
+    fireEvent.click(await screen.findByRole("button", { name: "No, that isn’t mine" }));
+    await screen.findByText(/No broker connected yet/);
+    expect(api.post.mock.calls.at(-1)).toEqual(["/broker/zebu/cancel"]);
   });
 
   it("can keep the old account", async () => {
     serve({ "/broker/all-status": server(connected()) });
-    api.post.mockResolvedValueOnce({ data: { result: "confirm_account_change", current_account: "•001", new_account: "•002" } });
+    api.post.mockResolvedValueOnce({ data: { result: "confirm_account", current_account: "•001", new_account: "•002" } });
     open("/broker/zebu/return?result=continue&from=brokers");
     api.post.mockResolvedValueOnce({ data: {} });
     fireEvent.click(await screen.findByRole("button", { name: "Keep •001" }));

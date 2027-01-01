@@ -3,6 +3,7 @@
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -153,7 +154,7 @@ async def test_outage_and_bad_body_return_nothing(mynt):
         assert await p._rest_post("/GetQuotes", {}) is None
 
 
-async def test_rest_quotes_work_while_the_feed_address_is_unknown(mynt, monkeypatch):
+async def test_rest_quotes_work_while_the_feed_is_off(mynt, monkeypatch):
     monkeypatch.setattr(settings, "STRICT_ZEBU_MARKET_DATA", True)
     p = provider()
     await p.start()
@@ -168,13 +169,13 @@ async def test_rest_quotes_work_while_the_feed_address_is_unknown(mynt, monkeypa
 
 async def test_socket_login_ack_ticks_and_recovery(mynt):
     async with FakeSocket() as server:
-        p = provider(ws_url=server.url)
+        p = provider(ws_urls=[server.url])
         await p.subscribe(["ACC.NS"])
         await p.start()
         assert p.feed_state == "connecting"
         await until(lambda: p.feed_state == "live" and server.subscribed)
         assert server.logins == [
-            {"t": "c", "uid": "FAKE0001", "actid": "FAKE0001", "source": "WEB", "susertoken": "access-1"}
+            {"t": "c", "uid": "FAKE0001", "actid": "FAKE0001", "source": "API", "susertoken": "access-1", "accesstoken": "access-1"}
         ]
         await p.subscribe(["ACC.NS", "TCS.NS"])
         await until(lambda: len(server.subscribed) == 2)
@@ -205,7 +206,7 @@ async def test_no_ack_means_no_feed_but_the_sign_in_survives(mynt, ack):
 
     async with FakeSocket() as server:
         server.ack = ack
-        p = provider(ws_url=server.url, renew_token=renew)
+        p = provider(ws_urls=[server.url], renew_token=renew)
         await p.subscribe(["ACC.NS"])
         await p.start()
         await until(lambda: p.feed_state == "unavailable")
@@ -214,6 +215,42 @@ async def test_no_ack_means_no_feed_but_the_sign_in_survives(mynt, ack):
         server.ack = {"t": "ck", "s": "OK"}
         await until(lambda: p.feed_state == "live")
         await p.stop()
+
+
+async def test_finds_the_address_and_source_zebu_accepts(mynt, monkeypatch):
+    monkeypatch.setattr(ZebuProvider, "HEARTBEAT_INTERVAL", 0.02)
+
+    async with FakeSocket() as wrong, FakeSocket() as right:
+        wrong.ack = {"t": "ck", "s": "Not_Ok"}
+        serve = right._serve
+
+        async def only_web(ws):
+            right.ack = {"t": "ck", "s": "Not_Ok"} if not right.logins else {"t": "ck", "s": "Ok"}
+            await serve(ws)
+
+        right.server.close()
+        right.server = await websockets.serve(only_web, "127.0.0.1", 0)
+        right.url = f"ws://127.0.0.1:{right.server.sockets[0].getsockname()[1]}"
+        p = provider(ws_urls=[wrong.url, right.url])
+        await p.start()
+        await until(lambda: p.feed_state == "live")
+        assert [m["source"] for m in wrong.logins + right.logins] == ["API", "WEB", "API", "WEB"]
+        await until(lambda: {"t": "h"} in right.subscribed)
+
+        # What worked is used again after a dropped line
+        await right.open[-1].close()
+        await until(lambda: len(right.logins) == 3)
+        assert right.logins[-1]["source"] == "WEB" and len(wrong.logins) == 2
+        await p.stop()
+
+
+@pytest.mark.parametrize("value,hosts", [("", {"go.mynt.in"}), ("off", set()), ("wss://x.test/a", {"x.test"})])
+async def test_feed_address_setting(mynt, monkeypatch, value, hosts):
+    from providers.factory import create_zebu_provider
+
+    monkeypatch.setattr(settings, "ZEBU_OAUTH_WS_URL", value)
+    p = await create_zebu_provider("U", "A", "t")
+    assert {urlsplit(url).hostname for url, _ in p._endpoints} == hosts
 
 
 # ── Sessions ────────────────────────────────────────────────────────

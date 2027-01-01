@@ -48,7 +48,7 @@ export default function ZebuReturnPage() {
   const finish = useCallback(async (confirm) => {
     try {
       const data = await completeZebu(confirm);
-      if (data.result === "confirm_account_change") {
+      if (data.result === "confirm_account") {
         return { step: "confirm", current: data.current_account, next: data.new_account };
       }
       localStorage.setItem("alphasync_onboarded", "1");
@@ -99,11 +99,19 @@ export default function ZebuReturnPage() {
 
         {view.step === "confirm" && (
           <>
-            <h1>Use a different Zebu account?</h1>
-            <p>You were connected with {view.current}. You just signed in as {view.next}.</p>
+            <h1>{view.current ? "Use a different Zebu account?" : "Is this your Zebu account?"}</h1>
+            <p>
+              {view.current
+                ? `You were connected with ${view.current}. You just signed in as ${view.next}.`
+                : `You signed in on MYNT as ${view.next}.`}
+            </p>
             <div className="bs-return-actions">
-              <button type="button" className="bs-go" onClick={useNewAccount}>Use {view.next}</button>
-              <button type="button" className="bs-plain" onClick={keepAccount}>Keep {view.current}</button>
+              <button type="button" className="bs-go" onClick={useNewAccount}>
+                {view.current ? `Use ${view.next}` : "Yes, connect it"}
+              </button>
+              <button type="button" className="bs-plain" onClick={keepAccount}>
+                {view.current ? `Keep ${view.current}` : "No, that isn’t mine"}
+              </button>
             </div>
           </>
         )}

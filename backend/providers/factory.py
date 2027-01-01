@@ -11,6 +11,9 @@ from providers.base import MarketProvider
 
 logger = logging.getLogger(__name__)
 
+# The addresses MYNT serves its feed from. Zebu's docs name none for OAuth tokens.
+_ZEBU_FEEDS = ("wss://go.mynt.in/NorenWSAPI/", "wss://go.mynt.in/NorenWSTP/")
+
 
 async def create_provider(broker: str, user_id: str, creds: dict) -> Optional[MarketProvider]:
     """
@@ -52,11 +55,16 @@ async def create_zebu_provider(
     from providers.zebu_provider import ZebuProvider
     from cache.redis_client import get_redis
 
+    configured = settings.ZEBU_OAUTH_WS_URL.strip()
+    if configured.lower() == "off":
+        feeds = ()
+    else:
+        feeds = (configured,) if configured else _ZEBU_FEEDS
     return ZebuProvider(
         user_id=uid,
         account_id=actid,
         session_token=access_token,
-        ws_url=settings.ZEBU_OAUTH_WS_URL.strip(),
+        ws_urls=feeds,
         redis_client=await get_redis(settings.REDIS_URL),
         renew_token=renew_token,
     )
